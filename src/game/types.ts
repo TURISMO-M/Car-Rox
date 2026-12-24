@@ -1,0 +1,159 @@
+export type VehicleId = 'coupe' | 'offroad' | 'pickup';
+
+export type SurfaceType = 'asphalt' | 'dirt' | 'grass' | 'sand' | 'ramp' | 'wood';
+
+export type CameraMode = 'chase' | 'drift' | 'hood' | 'cockpit' | 'orbit';
+
+export type TransmissionMode = 'auto' | 'manual';
+
+export type ControlScheme = 'buttons' | 'wheel';
+
+export type LightingPreset = 'day' | 'golden' | 'dusk';
+
+export interface PaintSwatch {
+  name: string;
+  hex: string;
+  accent: string;
+}
+
+export interface VehicleSpec {
+  id: VehicleId;
+  name: string;
+  subtitle: string;
+  drivetrain: 'RWD' | 'AWD';
+  mass: number;
+  length: number;
+  width: number;
+  bodyHeight: number;
+  wheelBase: number;
+  trackWidth: number;
+  wheelRadius: number;
+  wheelWidth: number;
+  suspensionRest: number;
+  suspensionMaxTravel: number;
+  springStiffness: number;
+  damperCompression: number;
+  damperRebound: number;
+  antiRoll: number;
+  cgHeight: number;
+  enginePeakTorque: number;
+  idleRpm: number;
+  redlineRpm: number;
+  maxRpm: number;
+  gearRatios: number[];
+  reverseRatio: number;
+  finalDrive: number;
+  maxBrakeForce: number;
+  handbrakeForce: number;
+  maxSteerAngle: number;
+  dragCoeff: number;
+  gripMultiplier: number;
+  defaultColor: string;
+  swatches: PaintSwatch[];
+}
+
+export interface DriveInputs {
+  throttle: number;
+  brake: number;
+  steer: number;
+  handbrake: boolean;
+  horn: boolean;
+}
+
+export interface TelemetrySnapshot {
+  speedKmh: number;
+  rpm: number;
+  redlineRpm: number;
+  maxRpm: number;
+  gear: number;
+  gearLabel: string;
+  throttle: number;
+  brake: number;
+  steerAngle: number;
+  handbrake: boolean;
+  absActive: boolean;
+  tcActive: boolean;
+  surface: SurfaceType;
+  slipRatio: number;
+  airborne: boolean;
+  bodyRollDeg: number;
+  bodyPitchDeg: number;
+  suspensionComp: [number, number, number, number];
+  x: number;
+  z: number;
+  y: number;
+  yaw: number;
+  checkpointIndex: number;
+  checkpointCount: number;
+  lapCount: number;
+  lapTimeMs: number;
+  bestLapMs: number | null;
+  lastLapMs: number | null;
+  airTimeSec: number;
+  bestJumpM: number;
+  isFlipped: boolean;
+  speedUnit: 'kmh' | 'mph';
+}
+
+export interface GroundSample {
+  height: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  surface: SurfaceType;
+}
+
+export interface StaticCollider {
+  type: 'box' | 'circle';
+  x: number;
+  z: number;
+  halfX: number;
+  halfZ: number;
+  radius: number;
+  minY: number;
+  maxY: number;
+  yaw: number;
+  restitution: number;
+}
+
+export interface RampDef {
+  id: string;
+  x: number;
+  z: number;
+  width: number;
+  length: number;
+  height: number;
+  yaw: number;
+  surface: SurfaceType;
+  flatDeck?: boolean;
+  startHeight?: number;
+}
+
+export interface BumpDef {
+  x: number;
+  z: number;
+  width: number;
+  length: number;
+  height: number;
+  yaw: number;
+}
+
+export interface CheckpointDef {
+  x: number;
+  z: number;
+  radius: number;
+  yaw: number;
+}
+
+export interface DynamicPropDef {
+  id: string;
+  kind: 'crate' | 'cone';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  halfSize: number;
+  height: number;
+  mass: number;
+  color: number;
+}

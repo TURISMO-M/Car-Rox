@@ -1,5 +1,6 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -9,19 +10,21 @@ const app = express();
 const PORT = 3000;
 const HOST = '0.0.0.0';
 
-const staticDir = path.join(__dirname, 'aaa');
-const entryFile = path.join(staticDir, 'Inde.html');
+const distDir = path.join(__dirname, 'dist');
+const aaaDir = path.join(__dirname, 'aaa');
 
-app.use('/aaa', express.static(staticDir));
-app.use(express.static(staticDir));
+app.use('/aaa', express.static(aaaDir));
 
-app.get('/', (_req, res) => {
-  res.sendFile(entryFile);
-});
-
-app.use((_req, res) => {
-  res.sendFile(entryFile);
-});
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir));
+  app.use((_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'));
+  });
+} else {
+  app.use((_req, res) => {
+    res.sendFile(path.join(aaaDir, 'index.html'));
+  });
+}
 
 app.listen(PORT, HOST, () => {
   console.log(`Server running at http://${HOST}:${PORT}`);
