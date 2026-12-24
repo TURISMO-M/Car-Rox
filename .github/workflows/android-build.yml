@@ -24,7 +24,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Setup Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -50,8 +49,13 @@ jobs:
       - name: Configure Android manifest for landscape fullscreen gameplay
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q 'screenOrientation' "$MANIFEST"; then
-            sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"\n            android:hardwareAccelerated="true"/g' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q 'android:screenOrientation' "$MANIFEST"; then
+              sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:screenOrientation="sensorLandscape"/g' "$MANIFEST"
+            fi
+            if ! grep -q 'android:hardwareAccelerated' "$MANIFEST"; then
+              sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:hardwareAccelerated="true"/g' "$MANIFEST"
+            fi
           fi
 
       - name: Sync Capacitor Android project
