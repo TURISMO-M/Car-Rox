@@ -162,22 +162,22 @@ export class CarAudioEngine {
       return;
     }
 
-    const baseFreq = 44 + normRpm * 168;
-    this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.03);
-    this.engineOsc2.frequency.setTargetAtTime(baseFreq * 0.5, t, 0.03);
-    this.engineFilter.frequency.setTargetAtTime(190 + normRpm * 760 + throttle * 420, t, 0.04);
-    this.engineGain.gain.setTargetAtTime(0.14 + throttle * 0.14 + normRpm * 0.06, t, 0.04);
+    const baseFreq = 42 + normRpm * 155;
+    this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.035);
+    this.engineOsc2.frequency.setTargetAtTime(baseFreq * 0.5, t, 0.035);
+    this.engineFilter.frequency.setTargetAtTime(145 + normRpm * 460 + throttle * 250, t, 0.045);
+    this.engineGain.gain.setTargetAtTime(0.11 + throttle * 0.1 + normRpm * 0.04, t, 0.045);
 
     // Tire slip sound depends on surface
-    const slipLevel = airborne ? 0 : Math.max(0, Math.min(1, (slipRatio - 0.28) * 1.45));
+    const slipLevel = airborne ? 0 : Math.max(0, Math.min(1, (slipRatio - 0.48) * 1.6));
     if (surface === 'dirt' || surface === 'grass' || surface === 'sand') {
-      this.tireFilter.frequency.setTargetAtTime(520, t, 0.05);
+      this.tireFilter.frequency.setTargetAtTime(480, t, 0.05);
       this.tireFilter.Q.setTargetAtTime(0.8, t, 0.05);
-      this.tireGain.gain.setTargetAtTime(slipLevel * 0.2, t, 0.04);
-    } else {
-      this.tireFilter.frequency.setTargetAtTime(1450 + slipLevel * 380, t, 0.05);
-      this.tireFilter.Q.setTargetAtTime(4.2, t, 0.05);
       this.tireGain.gain.setTargetAtTime(slipLevel * 0.16, t, 0.04);
+    } else {
+      this.tireFilter.frequency.setTargetAtTime(1320 + slipLevel * 320, t, 0.05);
+      this.tireFilter.Q.setTargetAtTime(3.6, t, 0.05);
+      this.tireGain.gain.setTargetAtTime(slipLevel * 0.12, t, 0.04);
     }
 
     this.hornGain.gain.setTargetAtTime(horn ? 0.16 : 0, t, 0.02);

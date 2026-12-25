@@ -8,6 +8,7 @@ interface MiniMapProps {
   carX: number;
   carZ: number;
   carYaw: number;
+  size?: number;
 }
 
 export function MiniMap({
@@ -17,8 +18,8 @@ export function MiniMap({
   carX,
   carZ,
   carYaw,
+  size = 82,
 }: MiniMapProps) {
-  const size = 104;
   const worldSpan = 210;
   const scale = size / worldSpan;
   const toX = (x: number) => size * 0.5 + x * scale;
@@ -27,41 +28,43 @@ export function MiniMap({
 
   return (
     <div
-      className="relative rounded-xl border border-white/15 bg-[#0d131c]/85 overflow-hidden shadow-lg"
+      className="relative rounded-xl border border-white/15 bg-[#0d131c]/78 overflow-hidden shadow-md"
       style={{ width: size, height: size }}
       aria-label="Island map"
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {/* Island meadow silhouette */}
-        <ellipse cx={size * 0.5} cy={size * 0.5} rx={45} ry={49} fill="#2d4c2a" />
+        <ellipse
+          cx={size * 0.5}
+          cy={size * 0.5}
+          rx={size * 0.43}
+          ry={size * 0.46}
+          fill="#2a4727"
+        />
 
-        {/* Roads, dirt pad & ramps */}
         {roads.map((r, i) => (
           <rect
             key={i}
             x={toX(r.x - r.w * 0.5)}
             y={toY(r.z - r.h * 0.5)}
-            width={Math.max(2, r.w * scale)}
-            height={Math.max(2, r.h * scale)}
-            rx={r.kind === 'asphalt' ? 3 : 1}
-            fill={r.kind === 'dirt' ? '#7c5c3b' : r.kind === 'ramp' ? '#e59a1a' : '#3a4250'}
+            width={Math.max(1.8, r.w * scale)}
+            height={Math.max(1.8, r.h * scale)}
+            rx={r.kind === 'asphalt' ? 2 : 0.5}
+            fill={r.kind === 'dirt' ? '#7c5c3b' : r.kind === 'ramp' ? '#e59a1a' : '#3d4656'}
           />
         ))}
 
-        {/* Checkpoints */}
         {checkpoints.map((cp, i) => (
           <circle
             key={i}
             cx={toX(cp.x)}
             cy={toY(cp.z)}
-            r={i === activeCheckpoint ? 3.5 : 1.6}
-            fill={i === activeCheckpoint ? '#f59e0b' : 'rgba(226,232,240,0.45)'}
+            r={i === activeCheckpoint ? 3 : 1.3}
+            fill={i === activeCheckpoint ? '#f59e0b' : 'rgba(226,232,240,0.4)'}
           />
         ))}
 
-        {/* Car heading arrow */}
         <g transform={`translate(${toX(carX)}, ${toY(carZ)}) rotate(${carDeg})`}>
-          <polygon points="0,-5 3.6,4 0,2 -3.6,4" fill="#38bdf8" stroke="#0d131c" strokeWidth="1" />
+          <polygon points="0,-4.5 3.2,3.5 0,1.6 -3.2,3.5" fill="#38bdf8" stroke="#0d131c" strokeWidth="0.9" />
         </g>
       </svg>
     </div>

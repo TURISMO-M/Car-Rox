@@ -301,9 +301,9 @@ export function stepCarPhysics(
 
       totalVertForce += wheelF;
       // Local pitch: front wheels at -lz push nose UP (+pitch)
-      totalPitchTorque += wheelF * (-lz) * 0.36;
-      // Local roll: right wheels (+lx) push right side UP (-roll)
-      totalRollTorque += wheelF * (-lx) * 0.42;
+      totalPitchTorque += wheelF * (-lz) * 0.42;
+      // Local roll: right wheels (+lx) push right side UP (+roll)
+      totalRollTorque += wheelF * lx * 0.56;
 
       avgGrip += SURFACE_GRIP[sample.surface];
       avgRollDrag += SURFACE_DRAG[sample.surface];
@@ -315,9 +315,10 @@ export function stepCarPhysics(
   }
 
   // Anti-roll bars resist body roll difference across front and rear axles
+  // When left wheel compresses more than right (diff > 0), push left side UP (-roll)
   const frontDiff = state.wheels[0].compression - state.wheels[1].compression;
   const rearDiff = state.wheels[2].compression - state.wheels[3].compression;
-  totalRollTorque += (frontDiff + rearDiff) * spec.antiRoll;
+  totalRollTorque -= (frontDiff + rearDiff) * spec.antiRoll;
 
   // Track airborne launch & landing distance
   const wasAirborne = state.airborne;
@@ -502,7 +503,7 @@ export function stepCarPhysics(
 
     for (let i = 0; i < 4; i++) {
       state.wheels[i].slip = i >= 2 ? maxSlip : maxSlip * 0.55;
-      if (state.wheels[i].grounded && maxSlip > 0.38 && speedMs > 4.5 && cb?.onTireDust) {
+      if (state.wheels[i].grounded && maxSlip > 0.54 && speedMs > 5.5 && cb?.onTireDust) {
         cb.onTireDust(
           state.wheels[i].worldX,
           state.wheels[i].contactY + 0.06,
@@ -515,11 +516,11 @@ export function stepCarPhysics(
 
     state.surface = primarySurface;
 
-    // Weight transfer into body pitch (squat on launch / nose lift, dive on brake) and roll (lean in turns)
+    // Weight transfer into body pitch (squat on launch / nose lift, dive on brake) and roll (subtle lean in turns)
     const aLong = longForce / spec.mass;
     const aLat = latForce / spec.mass;
-    totalPitchTorque += aLong * spec.mass * spec.cgHeight * 0.42;
-    totalRollTorque += aLat * spec.mass * spec.cgHeight * 0.46;
+    totalPitchTorque += aLong * spec.mass * spec.cgHeight * 0.28;
+    totalRollTorque += aLat * spec.mass * spec.cgHeight * 0.16;
   } else {
     // Minimal aerodynamic drag in the air
     const airDrag = -spec.dragCoeff * 0.35;
@@ -555,13 +556,13 @@ export function stepCarPhysics(
     centerSample.normalY,
   );
 
-  const pitchInertia = spec.mass * 2.1;
-  const rollInertia = spec.mass * 1.1;
-  state.pitchRate += ((totalPitchTorque / pitchInertia) + (targetPitch - state.pitch) * 18 - state.pitchRate * 6.8) * dt;
-  state.rollRate += ((totalRollTorque / rollInertia) + (targetRoll - state.roll) * 20 - state.rollRate * 7.2) * dt;
+  const pitchInertia = spec.mass * 2.4;
+  const rollInertia = spec.mass * 1.5;
+  state.pitchRate += ((totalPitchTorque / pitchInertia) + (targetPitch - state.pitch) * 24 - state.pitchRate * 8.4) * dt;
+  state.rollRate += ((totalRollTorque / rollInertia) + (targetRoll - state.roll) * 38 - state.rollRate * 11.2) * dt;
 
-  state.pitch = Math.max(-0.42, Math.min(0.42, state.pitch + state.pitchRate * dt));
-  state.roll = Math.max(-0.36, Math.min(0.36, state.roll + state.rollRate * dt));
+  state.pitch = Math.max(-0.26, Math.min(0.26, state.pitch + state.pitchRate * dt));
+  state.roll = Math.max(-0.14, Math.min(0.14, state.roll + state.rollRate * dt));
 
   // Spin wheels proportional to forward velocity
   const wheelSpinDelta = (vForward / spec.wheelRadius) * dt;

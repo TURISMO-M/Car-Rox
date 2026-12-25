@@ -381,6 +381,13 @@ export class CarRoxEngine {
     }
   }
 
+  public returnToMenu() {
+    this.running = false;
+    this.keys.clear();
+    this.touchInputs = { throttle: 0, brake: 0, steer: 0, handbrake: false, horn: false };
+    this.camPosInitialized = false;
+  }
+
   public setVehicle(id: VehicleId) {
     const spec = VEHICLE_SPECS[id];
     this.mountVehicle(id, spec.defaultColor);
@@ -687,15 +694,24 @@ export class CarRoxEngine {
 
     if (!this.running || this.cameraMode === 'orbit') {
       if (!this.running && !this.isDraggingOrbit) {
-        this.orbitYaw += dt * 0.18;
+        this.orbitYaw += dt * 0.2;
       }
-      const dist = this.running ? this.orbitDist : 9.2;
-      const pitch = this.running ? this.orbitPitch : 0.28;
+      const dist = this.running ? this.orbitDist : 8.8;
+      const pitch = this.running ? this.orbitPitch : 0.24;
       const ox = s.x + Math.sin(this.orbitYaw) * Math.cos(pitch) * dist;
-      const oy = s.y + Math.sin(pitch) * dist + 1.1;
+      const oy = s.y + Math.sin(pitch) * dist + 0.9;
       const oz = s.z + Math.cos(this.orbitYaw) * Math.cos(pitch) * dist;
       _vec3A.set(ox, oy, oz);
-      _vec3B.set(s.x, s.y + 0.9, s.z);
+      // Offset look target slightly to camera-left on the Home Menu so the car sits cleanly in the right spotlight
+      if (!this.running) {
+        const camRightX = Math.cos(this.orbitYaw);
+        const camRightZ = -Math.sin(this.orbitYaw);
+        const isWide = this.camera.aspect >= 1.2;
+        const shift = isWide ? -1.85 : 0;
+        _vec3B.set(s.x + camRightX * shift, s.y + 0.85, s.z + camRightZ * shift);
+      } else {
+        _vec3B.set(s.x, s.y + 0.9, s.z);
+      }
       if (!this.camPosInitialized) {
         this.camCurrentPos.copy(_vec3A);
         this.camCurrentLook.copy(_vec3B);

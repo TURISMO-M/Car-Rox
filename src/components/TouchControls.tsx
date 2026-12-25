@@ -61,16 +61,16 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex items-end justify-between px-4 pb-4 sm:px-6 sm:pb-6">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex items-end justify-between px-3 pb-3 sm:px-5 sm:pb-4">
       {/* Left steering cluster */}
-      <div className="pointer-events-auto flex items-end gap-3">
+      <div className="pointer-events-auto flex items-end gap-2">
         {scheme === 'wheel' ? (
           <div
             onPointerDown={handleWheelDown}
             onPointerMove={handleWheelMove}
             onPointerUp={handleWheelUp}
             onPointerCancel={handleWheelUp}
-            className="touch-control relative flex h-32 w-32 items-center justify-center rounded-full border-4 border-white/25 bg-[#0d131c]/70 shadow-xl"
+            className="touch-control relative flex h-28 w-28 items-center justify-center rounded-full border-4 border-white/25 bg-[#0d131c]/62 shadow-lg"
             style={{ transform: `rotate(${wheelDeg}deg)` }}
             role="slider"
             aria-label="Steering wheel"
@@ -78,11 +78,11 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
             aria-valuemax={100}
             aria-valuenow={Math.round((wheelDeg / 120) * 100)}
           >
-            <div className="h-24 w-24 rounded-full border-[10px] border-slate-300/80" />
-            <div className="absolute h-2.5 w-24 bg-slate-300/80 rounded-full" />
-            <div className="absolute bottom-4 h-10 w-2.5 bg-slate-300/80 rounded-full" />
-            <div className="absolute top-1.5 h-3 w-4 rounded-sm bg-amber-400" />
-            <div className="absolute h-8 w-8 rounded-full bg-[#161e2b] border-2 border-white/25" />
+            <div className="h-20 w-20 rounded-full border-[9px] border-slate-300/80" />
+            <div className="absolute h-2 w-20 bg-slate-300/80 rounded-full" />
+            <div className="absolute bottom-3.5 h-9 w-2 bg-slate-300/80 rounded-full" />
+            <div className="absolute top-1.5 h-2.5 w-3.5 rounded-sm bg-amber-400" />
+            <div className="absolute h-7 w-7 rounded-full bg-[#161e2b] border-2 border-white/25" />
           </div>
         ) : (
           <>
@@ -104,14 +104,14 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
                 leftPtr.current = null;
                 syncSteerButtons(false, rightHeld);
               }}
-              className={`touch-control flex h-16 w-16 sm:h-[72px] sm:w-[72px] items-center justify-center rounded-2xl border text-white transition-transform active:scale-95 ${
+              className={`touch-control flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-xl border text-white transition-transform active:scale-95 ${
                 leftHeld
-                  ? 'border-amber-400 bg-amber-500/35'
-                  : 'border-white/20 bg-[#0d131c]/75'
+                  ? 'border-amber-400 bg-amber-500/40'
+                  : 'border-white/20 bg-[#0d131c]/62'
               }`}
               aria-label="Steer left"
             >
-              <ChevronLeft className="h-9 w-9" />
+              <ChevronLeft className="h-8 w-8" />
             </button>
             <button
               type="button"
@@ -131,14 +131,14 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
                 rightPtr.current = null;
                 syncSteerButtons(leftHeld, false);
               }}
-              className={`touch-control flex h-16 w-16 sm:h-[72px] sm:w-[72px] items-center justify-center rounded-2xl border text-white transition-transform active:scale-95 ${
+              className={`touch-control flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-xl border text-white transition-transform active:scale-95 ${
                 rightHeld
-                  ? 'border-amber-400 bg-amber-500/35'
-                  : 'border-white/20 bg-[#0d131c]/75'
+                  ? 'border-amber-400 bg-amber-500/40'
+                  : 'border-white/20 bg-[#0d131c]/62'
               }`}
               aria-label="Steer right"
             >
-              <ChevronRight className="h-9 w-9" />
+              <ChevronRight className="h-8 w-8" />
             </button>
           </>
         )}
@@ -152,21 +152,21 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
           }}
           onPointerUp={() => onInput({ horn: false })}
           onPointerCancel={() => onInput({ horn: false })}
-          className="touch-control flex h-12 w-12 items-center justify-center rounded-xl border border-white/20 bg-[#0d131c]/75 text-slate-200 active:bg-amber-500/30 active:border-amber-400"
+          className="touch-control flex h-10 w-10 items-center justify-center rounded-lg border border-white/18 bg-[#0d131c]/60 text-slate-200 active:bg-amber-500/35 active:border-amber-400"
           aria-label="Horn"
         >
-          <Volume2 className="h-5 w-5" />
+          <Volume2 className="h-4 w-4" />
         </button>
       </div>
 
       {/* Right pedal cluster */}
-      <div className="pointer-events-auto flex items-end gap-2.5 sm:gap-3">
+      <div className="pointer-events-auto flex items-end gap-2">
         {transmission === 'manual' && (
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-1.5">
             <button
               type="button"
               onClick={() => onShift(1)}
-              className="touch-control flex h-11 w-12 items-center justify-center rounded-xl border border-white/20 bg-[#0d131c]/80 font-display text-sm font-bold text-amber-400 active:scale-95"
+              className="touch-control flex h-9 w-10 items-center justify-center rounded-lg border border-white/20 bg-[#0d131c]/70 font-display text-sm font-bold text-amber-400 active:scale-95"
               aria-label="Shift up"
             >
               +
@@ -174,7 +174,7 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
             <button
               type="button"
               onClick={() => onShift(-1)}
-              className="touch-control flex h-11 w-12 items-center justify-center rounded-xl border border-white/20 bg-[#0d131c]/80 font-display text-sm font-bold text-slate-200 active:scale-95"
+              className="touch-control flex h-9 w-10 items-center justify-center rounded-lg border border-white/20 bg-[#0d131c]/70 font-display text-sm font-bold text-slate-200 active:scale-95"
               aria-label="Shift down"
             >
               −
@@ -198,10 +198,10 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
             setHbHeld(false);
             onInput({ handbrake: false });
           }}
-          className={`touch-control flex h-14 w-14 items-center justify-center rounded-xl border font-display text-xs font-bold tracking-wide transition-transform active:scale-95 ${
+          className={`touch-control flex h-12 w-12 items-center justify-center rounded-xl border font-display text-[11px] font-bold transition-transform active:scale-95 ${
             hbHeld
               ? 'border-red-400 bg-red-500/45 text-white'
-              : 'border-white/20 bg-[#0d131c]/75 text-red-300'
+              : 'border-white/20 bg-[#0d131c]/62 text-red-300'
           }`}
           aria-label="Handbrake"
         >
@@ -224,15 +224,14 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
             setBrakeHeld(false);
             onInput({ brake: 0 });
           }}
-          className={`touch-control flex h-[76px] w-[58px] flex-col items-center justify-end pb-2.5 rounded-xl border font-display text-[11px] font-bold transition-transform active:scale-95 ${
+          className={`touch-control flex h-16 w-12 sm:h-[68px] sm:w-[54px] flex-col items-center justify-end pb-2 rounded-xl border font-display text-[10px] font-bold transition-transform active:scale-95 ${
             brakeHeld
               ? 'border-red-400 bg-red-500/45 text-white'
-              : 'border-white/20 bg-[#0d131c]/80 text-slate-200'
+              : 'border-white/20 bg-[#0d131c]/66 text-slate-200'
           }`}
           aria-label="Brake or reverse"
         >
-          <div className="mb-auto mt-3 flex flex-col gap-1.5 w-7">
-            <span className="h-0.5 rounded bg-current opacity-50" />
+          <div className="mb-auto mt-2.5 flex flex-col gap-1.5 w-6">
             <span className="h-0.5 rounded bg-current opacity-50" />
             <span className="h-0.5 rounded bg-current opacity-50" />
           </div>
@@ -255,15 +254,14 @@ export function TouchControls({ scheme, transmission, onInput, onShift }: TouchC
             setGasHeld(false);
             onInput({ throttle: 0 });
           }}
-          className={`touch-control flex h-[108px] w-[62px] flex-col items-center justify-end pb-2.5 rounded-xl border font-display text-[11px] font-bold transition-transform active:scale-95 ${
+          className={`touch-control flex h-[90px] w-14 sm:h-[96px] sm:w-[58px] flex-col items-center justify-end pb-2 rounded-xl border font-display text-[10px] font-bold transition-transform active:scale-95 ${
             gasHeld
               ? 'border-amber-400 bg-amber-500/45 text-white'
-              : 'border-white/20 bg-[#0d131c]/80 text-amber-300'
+              : 'border-white/20 bg-[#0d131c]/66 text-amber-300'
           }`}
           aria-label="Gas pedal"
         >
-          <div className="mb-auto mt-4 flex flex-col gap-2 w-7">
-            <span className="h-0.5 rounded bg-current opacity-60" />
+          <div className="mb-auto mt-3 flex flex-col gap-1.5 w-6">
             <span className="h-0.5 rounded bg-current opacity-60" />
             <span className="h-0.5 rounded bg-current opacity-60" />
             <span className="h-0.5 rounded bg-current opacity-60" />
