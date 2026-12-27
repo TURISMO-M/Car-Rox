@@ -1,20 +1,24 @@
 import {
   Camera,
+  Flag,
   Home,
   Lightbulb,
   Menu,
   RotateCcw,
   Smartphone,
+  Trophy,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { getNextMissionId, loadMissionBestTimes, MISSION_DEFS, MISSION_ORDER } from '../game/missions';
 import type {
   CameraMode,
   CheckpointDef,
   ControlScheme,
   DriveInputs,
   LightingPreset,
+  MissionId,
   TelemetrySnapshot,
   TransmissionMode,
   VehicleId,
@@ -26,7 +30,8 @@ import { TouchControls } from './TouchControls';
 
 interface DrivingHUDProps {
   telemetry: TelemetrySnapshot;
-  roads: MiniMapRoadRect[];
+  roadPolyline: { x: number; z: number }[];
+  pads: MiniMapRoadRect[];
   checkpoints: CheckpointDef[];
   vehicleId: VehicleId;
   paintHex: string;
@@ -39,9 +44,9 @@ interface DrivingHUDProps {
   lighting: LightingPreset;
   muted: boolean;
   settingsOpen: boolean;
-  gameMode: 'freeroam' | 'timetrial';
   onToggleSettings: () => void;
   onReturnToMenu: () => void;
+  onStartMission: (id: MissionId) => void;
   onVehicleChange: (id: VehicleId) => void;
   onPaintChange: (hex: string) => void;
   onCycleCamera: () => void;
@@ -60,17 +65,19 @@ interface DrivingHUDProps {
   onTouchInput: (partial: Partial<DriveInputs>) => void;
 }
 
-function formatLap(ms: number): string {
-  const totalSec = ms / 1000;
+function formatTime(ms: number): string {
+  const safe = Math.max(0, ms);
+  const totalSec = safe / 1000;
   const min = Math.floor(totalSec / 60);
   const sec = Math.floor(totalSec % 60);
-  const tenth = Math.floor((ms % 1000) / 100);
+  const tenth = Math.floor((safe % 1000) / 100);
   return `${min}:${String(sec).padStart(2, '0')}.${tenth}`;
 }
 
 export function DrivingHUD({
   telemetry,
-  roads,
+  roadPolyline,
+  pads,
   checkpoints,
   vehicleId,
   paintHex,
@@ -83,9 +90,9 @@ export function DrivingHUD({
   lighting,
   muted,
   settingsOpen,
-  gameMode,
   onToggleSettings,
   onReturnToMenu,
+  onStartMission,
   onVehicleChange,
   onPaintChange,
   onCycleCamera,
@@ -104,40 +111,67 @@ export function DrivingHUD({
   onTouchInput,
 }: DrivingHUDProps) {
   const spec = VEHICLE_SPECS[vehicleId];
+  const mission = telemetry.mission;
+  const missionDef = MISSION_DEFS[mission.id];
+  const bestTimes = loadMissionBestTimes();
   const displaySpeed =
     telemetry.speedUnit === 'mph'
       ? Math.round(telemetry.speedKmh * 0.621371)
       : Math.round(telemetry.speedKmh);
   const rpmPct = Math.min(100, (telemetry.rpm / telemetry.maxRpm) * 100);
   const redlinePct = (telemetry.redlineRpm / telemetry.maxRpm) * 100;
+  const lowTime = mission.timeLeftMs !== null && mission.timeLeftMs < 15000;
+  const nextMissionId = getNextMissionId(mission.id);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 safe-area-hud">
-      {/* Top-left: compact mini-map + lap time only */}
+      {/* Top-left: compact mini-map + slim mission strip */}
       <div className="fixed left-3 top-3 flex items-start gap-2.5 sm:left-4 sm:top-4">
         <MiniMap
-          roads={roads}
+          roadPolyline={roadPolyline}
+          pads={pads}
           checkpoints={checkpoints}
           activeCheckpoint={telemetry.checkpointIndex}
+          missionId={mission.id}
+          targetPos={telemetry.targetPos}
           carX={telemetry.x}
           carZ={telemetry.z}
           carYaw={telemetry.yaw}
-          size={72}
+          size={82}
         />
-        {(gameMode === 'timetrial' || telemetry.lapTimeMs > 0 || telemetry.bestJumpM > 1) && (
-          <div className="flex flex-col gap-0.5 rounded-lg border border-white/12 bg-[#0d131c]/74 px-2.5 py-1.5 text-[11px] leading-tight text-slate-200 tabular-nums">
-            <span className="font-mono text-amber-400 font-semibold">
-              {formatLap(telemetry.lapTimeMs)}
-            </span>
-            <span className="text-[10px] text-slate-300">
-              {telemetry.checkpointIndex}/{telemetry.checkpointCount} · L{telemetry.lapCount + 1}
-            </span>
-            {telemetry.bestJumpM > 1 && (
-              <span className="text-[10px] text-slate-400">
-                Jump {telemetry.bestJumpM.toFixed(0)}m
+
+        {mission.id !== 'freeroam' ? (
+          <div className="flex flex-col gap-0.5 rounded-lg border border-white/14 bg-[#0d131c]/80 px-2.5 py-1.5 text-[11px] leading-tight text-slate-200 tabular-nums shadow-md">
+            <div className="flex items-center gap-1.5 font-semibold text-white">
+              <Flag className="h-3 w-3 text-amber-400" />
+              <span>{missionDef.shortLabel}</span>
+            </div>
+            <div className="flex items-baseline gap-2">
+              <span className={`font-mono text-sm font-bold ${lowTime ? 'text-red-400' : 'text-amber-400'}`}>
+                {formatTime(mission.timeLeftMs ?? mission.elapsedMs)}
               </span>
+              <span className="text-[11px] text-slate-300">
+                {mission.progress}/{mission.target}
+              </span>
+            </div>
+            {telemetry.bestJumpM > 1 && mission.id === 'sky_jumps' && (
+              <span className="text-[10px] text-slate-400">Best {telemetry.bestJumpM.toFixed(0)}m</span>
             )}
           </div>
+        ) : (
+          (telemetry.lapTimeMs > 0 || telemetry.bestJumpM > 1) && (
+            <div className="flex flex-col gap-0.5 rounded-lg border border-white/12 bg-[#0d131c]/74 px-2.5 py-1.5 text-[11px] leading-tight text-slate-200 tabular-nums">
+              <span className="font-mono font-semibold text-amber-400">
+                {formatTime(telemetry.lapTimeMs)}
+              </span>
+              <span className="text-[10px] text-slate-300">
+                {telemetry.checkpointIndex}/{telemetry.checkpointCount} · L{telemetry.lapCount + 1}
+              </span>
+              {telemetry.bestJumpM > 1 && (
+                <span className="text-[10px] text-slate-400">Jump {telemetry.bestJumpM.toFixed(0)}m</span>
+              )}
+            </div>
+          )
         )}
       </div>
 
@@ -157,8 +191,8 @@ export function DrivingHUD({
           type="button"
           onClick={onReset}
           className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/15 bg-[#0d131c]/75 text-slate-200 hover:bg-[#172130]"
-          title="Reset car (R)"
-          aria-label="Reset car"
+          title={mission.id === 'freeroam' ? 'Reset car (R)' : 'Restart mission (R)'}
+          aria-label="Reset"
         >
           <RotateCcw className="h-3.5 w-3.5" />
         </button>
@@ -179,7 +213,7 @@ export function DrivingHUD({
       </div>
 
       {/* Recovery button only when tilted */}
-      {telemetry.isFlipped && (
+      {telemetry.isFlipped && mission.status !== 'completed' && mission.status !== 'failed' && (
         <div className="pointer-events-auto fixed left-1/2 top-16 -translate-x-1/2">
           <button
             type="button"
@@ -188,6 +222,77 @@ export function DrivingHUD({
           >
             Recover Vehicle
           </button>
+        </div>
+      )}
+
+      {/* Mission Complete / Failed compact card */}
+      {(mission.status === 'completed' || mission.status === 'failed') && (
+        <div className="pointer-events-auto fixed left-1/2 top-1/2 z-20 w-[min(320px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-white/18 bg-[#0f1722]/96 p-5 text-center shadow-2xl">
+          <div className="mx-auto mb-2 flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/18 text-amber-400">
+            {mission.status === 'completed' ? (
+              <Trophy className="h-6 w-6" />
+            ) : (
+              <Flag className="h-6 w-6 text-red-400" />
+            )}
+          </div>
+          <h2 className="font-display text-xl font-bold text-white">
+            {mission.status === 'completed' ? 'Mission Complete!' : 'Time Expired'}
+          </h2>
+          <p className="mt-1 text-xs text-slate-300">{missionDef.name}</p>
+
+          <div className="mt-3 flex items-center justify-center gap-4 rounded-xl bg-white/5 py-2.5 text-xs tabular-nums">
+            <div>
+              <div className="text-[10px] text-slate-400">Time</div>
+              <div className="font-mono text-sm font-bold text-white">
+                {formatTime(mission.elapsedMs)}
+              </div>
+            </div>
+            <div className="h-6 w-px bg-white/10" />
+            <div>
+              <div className="text-[10px] text-slate-400">
+                {mission.status === 'completed' ? 'Best' : 'Progress'}
+              </div>
+              <div className="font-mono text-sm font-bold text-amber-400">
+                {mission.status === 'completed'
+                  ? mission.bestMs !== null
+                    ? formatTime(mission.bestMs)
+                    : formatTime(mission.elapsedMs)
+                  : `${mission.progress}/${mission.target}`}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-2">
+            {mission.status === 'completed' && (
+              <button
+                type="button"
+                onClick={() => onStartMission(nextMissionId)}
+                className="w-full rounded-xl bg-amber-500 py-2.5 font-display text-sm font-bold text-slate-950 hover:bg-amber-400"
+              >
+                Next: {MISSION_DEFS[nextMissionId].name}
+              </button>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onStartMission(mission.id)}
+                className={`rounded-xl py-2 text-xs font-semibold ${
+                  mission.status === 'failed'
+                    ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                    : 'border border-white/15 bg-white/8 text-white hover:bg-white/14'
+                }`}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => onStartMission('freeroam')}
+                className="rounded-xl border border-white/15 bg-white/8 py-2 text-xs font-semibold text-slate-200 hover:bg-white/14"
+              >
+                Free Roam
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -231,7 +336,7 @@ export function DrivingHUD({
 
       {/* Slide-out Menu / Garage drawer */}
       {settingsOpen && (
-        <aside className="pointer-events-auto fixed right-3 top-14 z-30 w-[min(310px,calc(100vw-24px))] max-h-[calc(100vh-72px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0f1722]/96 p-4 shadow-2xl">
+        <aside className="pointer-events-auto fixed right-3 top-14 z-30 w-[min(320px,calc(100vw-24px))] max-h-[calc(100vh-72px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0f1722]/96 p-4 shadow-2xl">
           <div className="flex items-center justify-between pb-3 border-b border-white/10">
             <h2 className="font-display text-base font-bold text-white">Menu & Garage</h2>
             <button
@@ -291,6 +396,45 @@ export function DrivingHUD({
                 <Home className="h-4 w-4" />
                 <span className="text-[10px]">Home</span>
               </button>
+            </div>
+
+            {/* Missions picker */}
+            <div>
+              <div className="mb-1.5 font-medium text-slate-300">Missions</div>
+              <div className="space-y-1">
+                {MISSION_ORDER.map((id) => {
+                  const def = MISSION_DEFS[id];
+                  const active = id === mission.id;
+                  const best = bestTimes[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        onStartMission(id);
+                        onToggleSettings();
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-amber-400 bg-amber-500/18 text-white'
+                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      <div>
+                        <div className="font-semibold text-[11px]">{def.name}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {def.timeLimitSec ? `${def.targetCount} goal · ${def.timeLimitSec}s limit` : 'Explore the full island'}
+                        </div>
+                      </div>
+                      {best !== undefined && (
+                        <span className="font-mono text-[10px] text-amber-400 tabular-nums">
+                          {formatTime(best)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Vehicle selection */}

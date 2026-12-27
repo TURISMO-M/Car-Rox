@@ -8,11 +8,18 @@ import {
   stepCarPhysics,
   type CarPhysicsState,
 } from './physics';
+import {
+  createMissionState,
+  MISSION_DEFS,
+  saveMissionBestTime,
+} from './missions';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import type {
   CameraMode,
   DriveInputs,
   LightingPreset,
+  MissionId,
+  MissionState,
   SurfaceType,
   TelemetrySnapshot,
   TransmissionMode,
@@ -68,14 +75,14 @@ const LIGHTING_CONFIGS: Record<
   day: {
     bg: '#b9d5ea',
     fog: '#cfe2f2',
-    fogNear: 95,
-    fogFar: 320,
+    fogNear: 185,
+    fogFar: 640,
     skyTop: '#2466ab',
     skyHorizon: '#cfe2f2',
     skyBottom: '#7ea2bf',
     sunColor: 0xfff1d6,
     sunIntensity: 2.35,
-    sunPos: [65, 92, 48],
+    sunPos: [82, 112, 58],
     hemiSky: 0x8cc3f0,
     hemiGround: 0x5c6e46,
     hemiIntensity: 0.92,
@@ -85,14 +92,14 @@ const LIGHTING_CONFIGS: Record<
   golden: {
     bg: '#e6b289',
     fog: '#e4b891',
-    fogNear: 80,
-    fogFar: 290,
+    fogNear: 155,
+    fogFar: 580,
     skyTop: '#36588c',
     skyHorizon: '#f1b983',
     skyBottom: '#7d6963',
     sunColor: 0xffb36c,
     sunIntensity: 2.55,
-    sunPos: [-92, 34, 42],
+    sunPos: [-110, 40, 52],
     hemiSky: 0x99b3d9,
     hemiGround: 0x5f4a3a,
     hemiIntensity: 0.78,
@@ -102,14 +109,14 @@ const LIGHTING_CONFIGS: Record<
   dusk: {
     bg: '#1c273b',
     fog: '#1e2a40',
-    fogNear: 68,
-    fogFar: 260,
+    fogNear: 135,
+    fogFar: 520,
     skyTop: '#0d1324',
     skyHorizon: '#35486b',
     skyBottom: '#141b29',
     sunColor: 0x8ab4f8,
     sunIntensity: 0.95,
-    sunPos: [-60, 48, -60],
+    sunPos: [-78, 60, -78],
     hemiSky: 0x3b537e,
     hemiGround: 0x1c212b,
     hemiIntensity: 0.58,
@@ -151,6 +158,9 @@ export class CarRoxEngine {
   private headlightsOn = false;
   private speedUnit: 'kmh' | 'mph' = 'kmh';
   private lighting: LightingPreset = 'day';
+  private missionState: MissionState = createMissionState('freeroam');
+  private currentTarget: { x: number; z: number } | null = null;
+  private guideArrow!: THREE.Group;
 
   private keys = new Set<string>();
   private touchInputs: DriveInputs = {
@@ -169,8 +179,8 @@ export class CarRoxEngine {
   private lastPointerY = 0;
 
   private camPosInitialized = false;
-  private camCurrentPos = new THREE.Vector3(62, 6, 32);
-  private camCurrentLook = new THREE.Vector3(62, 1, 22);
+  private camCurrentPos = new THREE.Vector3(154, 6, 82);
+  private camCurrentLook = new THREE.Vector3(154, 1, 72);
 
   // Blocky particle pool for tire smoke / dirt dust
   private dustPool: PuffParticle[] = [];
@@ -186,7 +196,7 @@ export class CarRoxEngine {
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.container = container;
     this.callbacks = callbacks;
-    this.state = createInitialPhysicsState(62, 22, 0);
+    this.state = createInitialPhysicsState(154, 72, 0);
 
     try {
       this.init();
@@ -239,7 +249,7 @@ export class CarRoxEngine {
 
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 700);
+    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 1400);
     this.camera = camera;
     renderer.setSize(width, height);
 
@@ -249,13 +259,13 @@ export class CarRoxEngine {
     this.hemiLight = hemi;
 
     const sun = new THREE.DirectionalLight(0xfff1d6, 2.35);
-    sun.position.set(65, 92, 48);
+    sun.position.set(82, 112, 58);
     sun.castShadow = !this.isSoftwareGl;
     sun.shadow.mapSize.width = 2048;
     sun.shadow.mapSize.height = 2048;
     sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 220;
-    const d = 58;
+    sun.shadow.camera.far = 280;
+    const d = 70;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
@@ -324,6 +334,26 @@ export class CarRoxEngine {
     }
     scene.add(this.skidMesh);
 
+    // Build floating 3D waypoint arrow above the car for active missions
+    const arrowGroup = new THREE.Group();
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.55,
+      roughness: 0.35,
+      metalness: 0.1,
+    });
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.14, 0.9), arrowMat);
+    shaft.position.set(0, 0, 0.25);
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.4, 0.72, 4), arrowMat);
+    tip.rotation.x = -Math.PI / 2;
+    tip.rotation.y = Math.PI / 4;
+    tip.position.set(0, 0, -0.42);
+    arrowGroup.add(shaft, tip);
+    arrowGroup.visible = false;
+    scene.add(arrowGroup);
+    this.guideArrow = arrowGroup;
+
     // Build initial vehicle
     this.mountVehicle(this.vehicleId, this.paintHex);
     this.setLighting('day');
@@ -365,20 +395,48 @@ export class CarRoxEngine {
     this.state.y = this.world.sampleGround(this.state.x, this.state.z, this.state.y).height + spec.suspensionRest + spec.wheelRadius * 0.82;
   }
 
-  public getMiniMapRoads(): MiniMapRoadRect[] {
-    return this.world ? this.world.miniMapRoads : [];
+  public getMiniMapPads(): MiniMapRoadRect[] {
+    return this.world ? this.world.miniMapPads : [];
   }
 
-  public getCheckpoints() {
-    return this.world ? this.world.checkpoints : [];
+  public getRoadPolyline(): { x: number; z: number }[] {
+    return this.world ? this.world.roadPolyline : [];
   }
 
-  public startGame() {
+  public getCheckpoints(missionId?: MissionId) {
+    if (!this.world) return [];
+    const id = missionId ?? this.missionState.id;
+    return id === 'ridge_sprint' ? this.world.sprintCheckpoints : this.world.circuitCheckpoints;
+  }
+
+  public startGame(missionId?: MissionId) {
     this.running = true;
     this.audio.unlock();
     if (this.cameraMode === 'orbit') {
       this.cameraMode = 'chase';
     }
+    if (missionId) {
+      this.startMission(missionId);
+    }
+  }
+
+  public startMission(id: MissionId) {
+    this.missionState = createMissionState(id);
+    const spec = VEHICLE_SPECS[this.vehicleId];
+    resetCarToSpawn(this.state, spec);
+    this.world.resetDynamicProps();
+    this.state.checkpointIndex = 0;
+    this.state.lapCount = 0;
+    this.state.lapTimeMs = 0;
+    this.state.lapStarted = id === 'grand_lap' || id === 'ridge_sprint';
+    this.camPosInitialized = false;
+    this.running = true;
+    this.audio.unlock();
+    if (this.cameraMode === 'orbit') {
+      this.cameraMode = 'chase';
+    }
+    this.currentTarget = this.computeTargetPos();
+    this.emitTelemetry();
   }
 
   public returnToMenu() {
@@ -386,6 +444,7 @@ export class CarRoxEngine {
     this.keys.clear();
     this.touchInputs = { throttle: 0, brake: 0, steer: 0, handbrake: false, horn: false };
     this.camPosInitialized = false;
+    if (this.guideArrow) this.guideArrow.visible = false;
   }
 
   public setVehicle(id: VehicleId) {
@@ -468,6 +527,10 @@ export class CarRoxEngine {
   }
 
   public resetCar() {
+    if (this.missionState.id !== 'freeroam' && this.missionState.status !== 'idle') {
+      this.startMission(this.missionState.id);
+      return;
+    }
     const spec = VEHICLE_SPECS[this.vehicleId];
     resetCarToSpawn(this.state, spec);
     this.world.resetDynamicProps();
@@ -783,10 +846,46 @@ export class CarRoxEngine {
     this.camera.lookAt(this.camCurrentLook);
   }
 
+  private computeTargetPos(): { x: number; z: number } | null {
+    if (!this.world) return null;
+    const id = this.missionState.id;
+    const s = this.state;
+    if (id === 'crate_smash') {
+      return this.world.getNearestMissionCrate(s.x, s.z);
+    }
+    if (id === 'sky_jumps') {
+      return this.world.getNearestRamp(s.x, s.z);
+    }
+    const cps = id === 'ridge_sprint' ? this.world.sprintCheckpoints : this.world.circuitCheckpoints;
+    if (cps.length === 0) return null;
+    const cp = cps[Math.min(cps.length - 1, Math.max(0, s.checkpointIndex))];
+    return { x: cp.x, z: cp.z };
+  }
+
+  private completeMission() {
+    if (this.missionState.status !== 'active') return;
+    this.missionState.status = 'completed';
+    const best = saveMissionBestTime(this.missionState.id, this.missionState.elapsedMs);
+    this.missionState.bestMs = best;
+    this.missionState.message = `Completed ${MISSION_DEFS[this.missionState.id].name}!`;
+    this.audio.playMissionComplete();
+    this.emitTelemetry();
+  }
+
+  private failMission() {
+    if (this.missionState.status !== 'active') return;
+    this.missionState.status = 'failed';
+    this.missionState.timeLeftMs = 0;
+    this.missionState.message = 'Time expired! Try again.';
+    this.audio.playMissionFail();
+    this.emitTelemetry();
+  }
+
   private emitTelemetry() {
     const s = this.state;
     const spec = VEHICLE_SPECS[this.vehicleId];
     const gearLabel = s.gear === -1 ? 'R' : s.gear === 0 ? 'N' : String(s.gear);
+    const activeCps = this.getCheckpoints(this.missionState.id);
 
     this.callbacks.onTelemetry({
       speedKmh: s.speedKmh,
@@ -817,7 +916,7 @@ export class CarRoxEngine {
       y: s.y,
       yaw: s.yaw,
       checkpointIndex: s.checkpointIndex,
-      checkpointCount: this.world.checkpoints.length,
+      checkpointCount: activeCps.length,
       lapCount: s.lapCount,
       lapTimeMs: s.lapTimeMs,
       bestLapMs: s.bestLapMs,
@@ -826,6 +925,8 @@ export class CarRoxEngine {
       bestJumpM: s.bestJumpM,
       isFlipped: Math.abs(s.roll) > 0.34,
       speedUnit: this.speedUnit,
+      mission: { ...this.missionState },
+      targetPos: this.currentTarget,
     });
   }
 
@@ -882,7 +983,50 @@ export class CarRoxEngine {
         {
           onImpact: (str) => this.audio.playImpact(str),
           onShift: () => this.audio.playShift(),
-          onCheckpoint: () => this.audio.playCheckpoint(),
+          onCheckpoint: (finished) => {
+            this.audio.playCheckpoint();
+            if (
+              (this.missionState.id === 'grand_lap' || this.missionState.id === 'ridge_sprint') &&
+              this.missionState.status === 'active'
+            ) {
+              if (finished) {
+                this.missionState.progress = this.missionState.target;
+                this.completeMission();
+              } else {
+                this.missionState.progress = Math.min(
+                  this.missionState.target,
+                  this.state.checkpointIndex,
+                );
+              }
+            }
+          },
+          onMissionCrateSmashed: () => {
+            if (this.missionState.id === 'crate_smash' && this.missionState.status === 'active') {
+              this.audio.playCrateSmash();
+              this.missionState.progress = Math.min(
+                this.missionState.target,
+                this.missionState.progress + 1,
+              );
+              if (this.missionState.progress >= this.missionState.target) {
+                this.completeMission();
+              }
+            } else {
+              this.audio.playImpact(5);
+            }
+          },
+          onJumpLanded: (distanceM) => {
+            if (this.missionState.id === 'sky_jumps' && this.missionState.status === 'active') {
+              this.audio.playCheckpoint();
+              this.missionState.progress = Math.min(
+                this.missionState.target,
+                this.missionState.progress + 1,
+              );
+              this.missionState.message = `Landed ${distanceM.toFixed(0)}m jump!`;
+              if (this.missionState.progress >= this.missionState.target) {
+                this.completeMission();
+              }
+            }
+          },
           onTireDust: (x, y, z, surf, intensity) => {
             if (this.dustCooldown <= 0) {
               this.spawnDust(x, y, z, surf, intensity);
@@ -894,11 +1038,42 @@ export class CarRoxEngine {
             }
           },
         },
+        this.missionState.id,
       );
       this.physicsAccum -= fixedDt;
     }
 
-    this.world.updateCheckpoints(this.state.checkpointIndex, this.elapsed);
+    if (this.running && this.missionState.status === 'active') {
+      this.missionState.elapsedMs += frameDt * 1000;
+      if (this.missionState.timeLeftMs !== null) {
+        this.missionState.timeLeftMs -= frameDt * 1000;
+        if (this.missionState.timeLeftMs <= 0) {
+          this.failMission();
+        }
+      }
+    }
+
+    this.currentTarget = this.computeTargetPos();
+    this.world.updateMissionVisuals(this.missionState.id, this.state.checkpointIndex, this.elapsed);
+
+    if (this.guideArrow) {
+      const showArrow =
+        this.running &&
+        this.missionState.status === 'active' &&
+        this.currentTarget !== null &&
+        this.cameraMode !== 'cockpit';
+      this.guideArrow.visible = showArrow;
+      if (showArrow && this.currentTarget) {
+        const bob = Math.sin(this.elapsed * 4.2) * 0.16;
+        this.guideArrow.position.set(this.state.x, this.state.y + 2.55 + bob, this.state.z);
+        const angle = Math.atan2(
+          -(this.currentTarget.x - this.state.x),
+          -(this.currentTarget.z - this.state.z),
+        );
+        this.guideArrow.rotation.set(0, angle, 0);
+      }
+    }
+
     this.updateDust(frameDt);
     this.syncVehicleVisuals();
     this.updateCamera(frameDt);
@@ -955,6 +1130,12 @@ export class CarRoxEngine {
     (this.dustMesh?.material as THREE.Material | undefined)?.dispose();
     this.skidMesh?.geometry.dispose();
     (this.skidMesh?.material as THREE.Material | undefined)?.dispose();
+    this.guideArrow?.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        (obj.material as THREE.Material).dispose();
+      }
+    });
     this.renderer?.dispose();
     if (this.renderer?.domElement?.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -10,6 +10,30 @@ export type ControlScheme = 'buttons' | 'wheel';
 
 export type LightingPreset = 'day' | 'golden' | 'dusk';
 
+export type MissionId = 'freeroam' | 'grand_lap' | 'crate_smash' | 'sky_jumps' | 'ridge_sprint';
+
+export type MissionStatus = 'idle' | 'active' | 'completed' | 'failed';
+
+export interface MissionDef {
+  id: MissionId;
+  name: string;
+  shortLabel: string;
+  description: string;
+  timeLimitSec: number | null;
+  targetCount: number;
+}
+
+export interface MissionState {
+  id: MissionId;
+  status: MissionStatus;
+  progress: number;
+  target: number;
+  elapsedMs: number;
+  timeLeftMs: number | null;
+  bestMs: number | null;
+  message: string;
+}
+
 export interface PaintSwatch {
   name: string;
   hex: string;
@@ -93,6 +117,8 @@ export interface TelemetrySnapshot {
   bestJumpM: number;
   isFlipped: boolean;
   speedUnit: 'kmh' | 'mph';
+  mission: MissionState;
+  targetPos: { x: number; z: number } | null;
 }
 
 export interface GroundSample {
@@ -123,10 +149,10 @@ export interface RampDef {
   width: number;
   length: number;
   height: number;
+  baseY: number;
   yaw: number;
   surface: SurfaceType;
   flatDeck?: boolean;
-  startHeight?: number;
 }
 
 export interface BumpDef {
@@ -135,12 +161,14 @@ export interface BumpDef {
   width: number;
   length: number;
   height: number;
+  baseY: number;
   yaw: number;
 }
 
 export interface CheckpointDef {
   x: number;
   z: number;
+  y: number;
   radius: number;
   yaw: number;
 }
@@ -156,4 +184,5 @@ export interface DynamicPropDef {
   height: number;
   mass: number;
   color: number;
+  isMissionCrate?: boolean;
 }

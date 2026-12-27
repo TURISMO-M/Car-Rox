@@ -2,12 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Moon, Play, Sun, Sunset, Volume2, VolumeX } from 'lucide-react';
 import { DrivingHUD } from './components/DrivingHUD';
 import { CarRoxEngine } from './game/CarRoxEngine';
+import {
+  createMissionState,
+  MISSION_DEFS,
+  MISSION_ORDER,
+} from './game/missions';
 import type {
   CameraMode,
   CheckpointDef,
   ControlScheme,
   DriveInputs,
   LightingPreset,
+  MissionId,
   TelemetrySnapshot,
   TransmissionMode,
   VehicleId,
@@ -34,12 +40,12 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   bodyRollDeg: 0,
   bodyPitchDeg: 0,
   suspensionComp: [0.3, 0.3, 0.3, 0.3],
-  x: 62,
-  z: 22,
+  x: 154,
+  z: 72,
   y: 0.7,
   yaw: 0,
   checkpointIndex: 0,
-  checkpointCount: 8,
+  checkpointCount: 14,
   lapCount: 0,
   lapTimeMs: 0,
   bestLapMs: null,
@@ -48,6 +54,8 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   bestJumpM: 0,
   isFlipped: false,
   speedUnit: 'kmh',
+  mission: createMissionState('freeroam'),
+  targetPos: null,
 };
 
 function isLikelyTouchDevice(): boolean {
@@ -64,10 +72,11 @@ export function App() {
   const engineRef = useRef<CarRoxEngine | null>(null);
 
   const [started, setStarted] = useState(false);
-  const [gameMode, setGameMode] = useState<'freeroam' | 'timetrial'>('freeroam');
+  const [selectedMission, setSelectedMission] = useState<MissionId>('freeroam');
   const [webglError, setWebglError] = useState(false);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
-  const [roads, setRoads] = useState<MiniMapRoadRect[]>([]);
+  const [roadPolyline, setRoadPolyline] = useState<{ x: number; z: number }[]>([]);
+  const [pads, setPads] = useState<MiniMapRoadRect[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointDef[]>([]);
 
   const [vehicleId, setVehicleId] = useState<VehicleId>('coupe');
@@ -91,8 +100,9 @@ export function App() {
       onWebGLUnavailable: () => setWebglError(true),
     });
     engineRef.current = engine;
-    setRoads(engine.getMiniMapRoads());
-    setCheckpoints(engine.getCheckpoints());
+    setRoadPolyline(engine.getRoadPolyline());
+    setPads(engine.getMiniMapPads());
+    setCheckpoints(engine.getCheckpoints('freeroam'));
 
     return () => {
       engine.dispose();
@@ -103,7 +113,14 @@ export function App() {
   const handleStart = () => {
     setSettingsOpen(false);
     setStarted(true);
-    engineRef.current?.startGame();
+    setCheckpoints(engineRef.current?.getCheckpoints(selectedMission) ?? []);
+    engineRef.current?.startGame(selectedMission);
+  };
+
+  const handleStartMission = (id: MissionId) => {
+    setSelectedMission(id);
+    setCheckpoints(engineRef.current?.getCheckpoints(id) ?? []);
+    engineRef.current?.startMission(id);
   };
 
   const handleReturnToMenu = () => {
@@ -167,6 +184,7 @@ export function App() {
   };
 
   const activeSpec = VEHICLE_SPECS[vehicleId];
+  const activeMissionDef = MISSION_DEFS[selectedMission];
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#0d131c]">
@@ -222,13 +240,13 @@ export function App() {
           </div>
 
           {/* Left-side compact command panel */}
-          <div className="pointer-events-auto my-auto flex w-full max-w-[300px] sm:max-w-[330px] flex-col gap-3 rounded-2xl border border-white/12 bg-[#0d131c]/82 p-4 sm:p-5 shadow-2xl">
+          <div className="pointer-events-auto my-auto flex w-full max-w-[310px] sm:max-w-[340px] flex-col gap-3 rounded-2xl border border-white/12 bg-[#0d131c]/82 p-4 sm:p-5 shadow-2xl">
             <div>
               <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-none text-white">
                 Car-Rox
               </h1>
               <p className="mt-1 text-xs text-slate-300">
-                Blocky 3D driving simulator
+                Big island 3D driving simulator
               </p>
             </div>
 
@@ -279,30 +297,31 @@ export function App() {
               </div>
             </div>
 
-            {/* Mode + Steering quick toggle */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white/5 p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => setGameMode('freeroam')}
-                className={`rounded-md py-1.5 font-medium transition-colors ${
-                  gameMode === 'freeroam'
-                    ? 'bg-white/15 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Free Roam
-              </button>
-              <button
-                type="button"
-                onClick={() => setGameMode('timetrial')}
-                className={`rounded-md py-1.5 font-medium transition-colors ${
-                  gameMode === 'timetrial'
-                    ? 'bg-white/15 text-white'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Time Trial
-              </button>
+            {/* Mission mode selector */}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-5 gap-1 rounded-lg bg-white/5 p-1 text-[10px]">
+                {MISSION_ORDER.map((id) => {
+                  const def = MISSION_DEFS[id];
+                  const active = selectedMission === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSelectedMission(id)}
+                      className={`rounded-md py-1.5 font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {def.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] leading-snug text-slate-400">
+                {activeMissionDef.description}
+              </p>
             </div>
 
             {/* Primary CTA */}
@@ -312,14 +331,14 @@ export function App() {
               className="flex items-center justify-center gap-2 rounded-xl bg-amber-500 py-3 font-display text-lg font-bold tracking-wide text-slate-950 shadow-lg transition-transform hover:bg-amber-400 active:scale-95"
             >
               <Play className="h-5 w-5 fill-current" />
-              Play
+              {selectedMission === 'freeroam' ? 'Play' : `Start ${activeMissionDef.shortLabel}`}
             </button>
           </div>
 
           {/* Quiet bottom line */}
           <div className="flex items-center justify-between text-[11px] text-slate-200/80">
             <span>Drag screen to inspect vehicle</span>
-            <span className="hidden sm:inline">WASD / Arrows · Space Handbrake · C Camera</span>
+            <span className="hidden sm:inline">WASD / Arrows · Space Handbrake · C Camera · R Reset</span>
           </div>
         </div>
       )}
@@ -328,7 +347,8 @@ export function App() {
       {started && !webglError && (
         <DrivingHUD
           telemetry={telemetry}
-          roads={roads}
+          roadPolyline={roadPolyline}
+          pads={pads}
           checkpoints={checkpoints}
           vehicleId={vehicleId}
           paintHex={paintHex}
@@ -341,9 +361,9 @@ export function App() {
           lighting={lighting}
           muted={muted}
           settingsOpen={settingsOpen}
-          gameMode={gameMode}
           onToggleSettings={() => setSettingsOpen((v) => !v)}
           onReturnToMenu={handleReturnToMenu}
+          onStartMission={handleStartMission}
           onVehicleChange={handleVehicleChange}
           onPaintChange={handlePaintChange}
           onCycleCamera={handleCycleCamera}

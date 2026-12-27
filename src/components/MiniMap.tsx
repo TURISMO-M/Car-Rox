@@ -1,10 +1,13 @@
-import type { CheckpointDef } from '../game/types';
+import type { CheckpointDef, MissionId } from '../game/types';
 import type { MiniMapRoadRect } from '../game/world';
 
 interface MiniMapProps {
-  roads: MiniMapRoadRect[];
+  roadPolyline: { x: number; z: number }[];
+  pads: MiniMapRoadRect[];
   checkpoints: CheckpointDef[];
   activeCheckpoint: number;
+  missionId: MissionId;
+  targetPos: { x: number; z: number } | null;
   carX: number;
   carZ: number;
   carYaw: number;
@@ -12,59 +15,119 @@ interface MiniMapProps {
 }
 
 export function MiniMap({
-  roads,
+  roadPolyline,
+  pads,
   checkpoints,
   activeCheckpoint,
+  missionId,
+  targetPos,
   carX,
   carZ,
   carYaw,
-  size = 82,
+  size = 86,
 }: MiniMapProps) {
-  const worldSpan = 210;
+  const worldSpan = 540;
   const scale = size / worldSpan;
   const toX = (x: number) => size * 0.5 + x * scale;
   const toY = (z: number) => size * 0.5 + z * scale;
   const carDeg = (-carYaw * 180) / Math.PI;
 
+  const polylinePoints = roadPolyline
+    .map((p) => `${toX(p.x).toFixed(1)},${toY(p.z).toFixed(1)}`)
+    .join(' ');
+
+  const showCheckpoints =
+    missionId === 'grand_lap' || missionId === 'ridge_sprint' || missionId === 'freeroam';
+
   return (
     <div
-      className="relative rounded-xl border border-white/15 bg-[#0d131c]/78 overflow-hidden shadow-md"
+      className="relative rounded-xl border border-white/15 bg-[#0d131c]/82 overflow-hidden shadow-md"
       style={{ width: size, height: size }}
       aria-label="Island map"
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        {/* Ocean backdrop */}
+        <rect width={size} height={size} fill="#14324c" />
+
+        {/* Big island landmass */}
         <ellipse
           cx={size * 0.5}
           cy={size * 0.5}
-          rx={size * 0.43}
-          ry={size * 0.46}
-          fill="#2a4727"
+          rx={size * 0.44}
+          ry={size * 0.45}
+          fill="#2f522c"
         />
 
-        {roads.map((r, i) => (
+        {/* Stunt plaza, dirt valley & ramp pads */}
+        {pads.map((r, i) => (
           <rect
             key={i}
             x={toX(r.x - r.w * 0.5)}
             y={toY(r.z - r.h * 0.5)}
-            width={Math.max(1.8, r.w * scale)}
-            height={Math.max(1.8, r.h * scale)}
-            rx={r.kind === 'asphalt' ? 2 : 0.5}
-            fill={r.kind === 'dirt' ? '#7c5c3b' : r.kind === 'ramp' ? '#e59a1a' : '#3d4656'}
+            width={Math.max(1.6, r.w * scale)}
+            height={Math.max(1.6, r.h * scale)}
+            rx={r.kind === 'asphalt' ? 2 : 0.6}
+            fill={r.kind === 'dirt' ? '#805e3d' : r.kind === 'ramp' ? '#e59a1a' : '#3d4656'}
           />
         ))}
 
-        {checkpoints.map((cp, i) => (
-          <circle
-            key={i}
-            cx={toX(cp.x)}
-            cy={toY(cp.z)}
-            r={i === activeCheckpoint ? 3 : 1.3}
-            fill={i === activeCheckpoint ? '#f59e0b' : 'rgba(226,232,240,0.4)'}
+        {/* Closed grand circuit road ribbon */}
+        {roadPolyline.length > 2 && (
+          <polygon
+            points={polylinePoints}
+            fill="none"
+            stroke="#363f4e"
+            strokeWidth={Math.max(2.4, 18 * scale)}
+            strokeLinejoin="round"
           />
-        ))}
+        )}
 
+        {/* Checkpoint dots */}
+        {showCheckpoints &&
+          checkpoints.map((cp, i) => {
+            const isNext = i === activeCheckpoint;
+            return (
+              <circle
+                key={i}
+                cx={toX(cp.x)}
+                cy={toY(cp.z)}
+                r={isNext ? 2.6 : 1.0}
+                fill={isNext ? '#f59e0b' : 'rgba(226,232,240,0.42)'}
+              />
+            );
+          })}
+
+        {/* Guide line & marker for active mission target */}
+        {targetPos && missionId !== 'freeroam' && (
+          <>
+            <line
+              x1={toX(carX)}
+              y1={toY(carZ)}
+              x2={toX(targetPos.x)}
+              y2={toY(targetPos.z)}
+              stroke="rgba(245,158,11,0.5)"
+              strokeWidth="0.9"
+              strokeDasharray="2 2"
+            />
+            <circle
+              cx={toX(targetPos.x)}
+              cy={toY(targetPos.z)}
+              r={2.8}
+              fill="#f59e0b"
+              stroke="#0d131c"
+              strokeWidth="0.8"
+            />
+          </>
+        )}
+
+        {/* Car arrow */}
         <g transform={`translate(${toX(carX)}, ${toY(carZ)}) rotate(${carDeg})`}>
-          <polygon points="0,-4.5 3.2,3.5 0,1.6 -3.2,3.5" fill="#38bdf8" stroke="#0d131c" strokeWidth="0.9" />
+          <polygon
+            points="0,-4.4 3.1,3.3 0,1.5 -3.1,3.3"
+            fill="#38bdf8"
+            stroke="#0d131c"
+            strokeWidth="0.9"
+          />
         </g>
       </svg>
     </div>

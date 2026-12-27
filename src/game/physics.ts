@@ -1,5 +1,6 @@
 import type {
   DriveInputs,
+  MissionId,
   SurfaceType,
   TransmissionMode,
   VehicleSpec,
@@ -81,10 +82,12 @@ export interface PhysicsCallbacks {
   onImpact?: (strength: number) => void;
   onShift?: () => void;
   onCheckpoint?: (lapFinished: boolean) => void;
+  onMissionCrateSmashed?: () => void;
+  onJumpLanded?: (distanceM: number) => void;
   onTireDust?: (x: number, y: number, z: number, surface: SurfaceType, intensity: number) => void;
 }
 
-export function createInitialPhysicsState(spawnX = 62, spawnZ = 22, spawnYaw = 0): CarPhysicsState {
+export function createInitialPhysicsState(spawnX = 154, spawnZ = 72, spawnYaw = 0): CarPhysicsState {
   const mkWheel = (): WheelRuntime => ({
     compression: 0.14,
     prevCompression: 0.14,
@@ -138,9 +141,9 @@ export function createInitialPhysicsState(spawnX = 62, spawnZ = 22, spawnYaw = 0
 }
 
 export function resetCarToSpawn(state: CarPhysicsState, spec: VehicleSpec) {
-  const groundY = 0;
-  state.x = 62;
-  state.z = 22;
+  const groundY = 0.08;
+  state.x = 154;
+  state.z = 72;
   state.y = groundY + spec.suspensionRest + spec.wheelRadius * 0.85;
   state.vx = 0;
   state.vy = 0;
@@ -191,6 +194,7 @@ export function stepCarPhysics(
   transmission: TransmissionMode,
   tractionControl: boolean,
   cb?: PhysicsCallbacks,
+  activeMission: MissionId = 'freeroam',
 ) {
   // Smooth driver pedal & steering response
   const throttleRate = inputs.throttle > state.throttleSmooth ? 9.5 : 11;
@@ -335,9 +339,10 @@ export function stepCarPhysics(
     if (landingImpact > 2.2) {
       cb?.onImpact?.(landingImpact * 1.4);
     }
-    if (state.airTime > 0.35) {
+    if (state.airTime > 0.32) {
       const dist = Math.hypot(state.x - state.jumpStartX, state.z - state.jumpStartZ);
       if (dist > state.bestJumpM) state.bestJumpM = dist;
+      if (dist >= 10) cb?.onJumpLanded?.(dist);
     }
     state.airTime = 0;
   }
@@ -626,7 +631,7 @@ export function stepCarPhysics(
   }
 
   // Soft water boundary reset if player plunges far into ocean
-  if (centerSample.height < -2.3 && state.y < -1.1) {
+  if (centerSample.height < -4.2 && state.y < -2.4) {
     resetCarToSpawn(state, spec);
     cb?.onImpact?.(6);
   }
@@ -653,6 +658,10 @@ export function stepCarPhysics(
       item.vry += (Math.random() - 0.5) * impulse * 0.8;
       item.vrz += (Math.random() - 0.5) * impulse * 0.8;
       item.awake = true;
+      if (item.def.isMissionCrate && !item.smashed) {
+        item.smashed = true;
+        cb?.onMissionCrateSmashed?.();
+      }
       // Gentle slowdown feedback on car
       state.vx *= item.def.kind === 'crate' ? 0.97 : 0.995;
       state.vz *= item.def.kind === 'crate' ? 0.97 : 0.995;
@@ -697,26 +706,38 @@ export function stepCarPhysics(
   if (state.lapStarted) {
     state.lapTimeMs += dt * 1000;
   }
-  const cp = world.checkpoints[state.checkpointIndex];
+  const activeCheckpoints =
+    activeMission === 'ridge_sprint' ? world.sprintCheckpoints : world.circuitCheckpoints;
+  const cp = activeCheckpoints[state.checkpointIndex];
   if (cp && Math.hypot(state.x - cp.x, state.z - cp.z) < cp.radius) {
-    if (state.checkpointIndex === 0 && !state.lapStarted) {
-      state.lapStarted = true;
-      state.lapTimeMs = 0;
-      state.checkpointIndex = 1;
-      cb?.onCheckpoint?.(false);
-    } else if (state.checkpointIndex === world.checkpoints.length - 1) {
-      const finishedMs = state.lapTimeMs;
-      state.lastLapMs = finishedMs;
-      if (state.bestLapMs === null || finishedMs < state.bestLapMs) {
-        state.bestLapMs = finishedMs;
+    if (activeMission === 'freeroam') {
+      if (state.checkpointIndex === 0 && !state.lapStarted) {
+        state.lapStarted = true;
+        state.lapTimeMs = 0;
+        state.checkpointIndex = 1;
+        cb?.onCheckpoint?.(false);
+      } else if (state.checkpointIndex === activeCheckpoints.length - 1) {
+        const finishedMs = state.lapTimeMs;
+        state.lastLapMs = finishedMs;
+        if (state.bestLapMs === null || finishedMs < state.bestLapMs) {
+          state.bestLapMs = finishedMs;
+        }
+        state.lapCount++;
+        state.lapTimeMs = 0;
+        state.checkpointIndex = 0;
+        cb?.onCheckpoint?.(true);
+      } else {
+        state.checkpointIndex++;
+        cb?.onCheckpoint?.(false);
       }
-      state.lapCount++;
-      state.lapTimeMs = 0;
-      state.checkpointIndex = 0;
-      cb?.onCheckpoint?.(true);
-    } else {
-      state.checkpointIndex++;
-      cb?.onCheckpoint?.(false);
+    } else if (activeMission === 'grand_lap' || activeMission === 'ridge_sprint') {
+      if (state.checkpointIndex >= activeCheckpoints.length - 1) {
+        state.checkpointIndex = activeCheckpoints.length - 1;
+        cb?.onCheckpoint?.(true);
+      } else {
+        state.checkpointIndex++;
+        cb?.onCheckpoint?.(false);
+      }
     }
   }
 

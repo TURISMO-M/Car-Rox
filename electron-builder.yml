@@ -1,0 +1,26 @@
+appId: com.turismo.carrox
+productName: Car-Rox
+copyright: Copyright © 2026 Car-Rox
+
+directories:
+  output: release
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: Car-Rox-Setup-${version}.exe
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Car-Rox
+  runAfterFinish: true

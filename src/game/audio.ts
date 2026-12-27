@@ -232,6 +232,78 @@ export class CarAudioEngine {
     osc.stop(t + 0.25);
   }
 
+  playCrateSmash() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(280, t);
+    osc.frequency.exponentialRampToValueAtTime(68, t + 0.14);
+    g.gain.setValueAtTime(0.24, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.17);
+
+    const chime = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    chime.type = 'sine';
+    chime.frequency.setValueAtTime(587.33, t);
+    chime.frequency.setValueAtTime(880, t + 0.05);
+    cg.gain.setValueAtTime(0.12, t);
+    cg.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    chime.connect(cg);
+    cg.connect(this.masterGain);
+    chime.start(t);
+    chime.stop(t + 0.21);
+  }
+
+  playMissionComplete() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const start = t + i * 0.085;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.15, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.36);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.38);
+    });
+  }
+
+  playMissionFail() {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes = [293.66, 220.0];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const start = t + i * 0.16;
+      osc.type = 'sawtooth';
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 600;
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.1, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(f);
+      f.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+  }
+
   dispose() {
     if (this.hornOsc1) { try { this.hornOsc1.stop(); } catch { /* ignore */ } }
     if (this.hornOsc2) { try { this.hornOsc2.stop(); } catch { /* ignore */ } }
