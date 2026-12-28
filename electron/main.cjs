@@ -1,7 +1,51 @@
 const { app, BrowserWindow } = require('electron');
 const path = require('path');
+const http = require('http');
+const fs = require('fs');
 
 let mainWindow = null;
+let lanHttpServer = null;
+
+async function startEmbeddedLanServer() {
+  try {
+    const express = require('express');
+    const { pathToFileURL } = require('url');
+    const lanModPath = path.join(__dirname, '..', 'lan-server.js');
+    if (!fs.existsSync(lanModPath)) return;
+    const { attachLanServer, getLocalLanAddresses } = await import(pathToFileURL(lanModPath).href);
+
+    const expressApp = express();
+    const server = http.createServer(expressApp);
+    const lan = attachLanServer(server, { path: '/ws' });
+    const PORT = 3000;
+
+    expressApp.get('/api/lan-info', (_req, res) => {
+      const ips = getLocalLanAddresses();
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.json({
+        port: PORT,
+        ips,
+        primaryIp: ips[0] || 'localhost',
+        rooms: lan.getRoomSummaries(),
+      });
+    });
+
+    const distDir = path.join(__dirname, '..', 'dist');
+    if (fs.existsSync(distDir)) {
+      expressApp.use(express.static(distDir));
+    }
+
+    server.on('error', () => {
+      // Port 3000 already in use (e.g., another host running) — skip silently
+    });
+
+    server.listen(PORT, '0.0.0.0', () => {
+      lanHttpServer = server;
+    });
+  } catch {
+    // LAN server optional if dependencies unavailable
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -20,11 +64,8 @@ function createWindow() {
   });
 
   mainWindow.setMenuBarVisibility(false);
-
-  // Prevent external popup windows inside the standalone game shell
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  // Keep F11 fullscreen toggle scoped to the game window
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.key === 'F11') {
       event.preventDefault();
@@ -41,6 +82,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  startEmbeddedLanServer();
   createWindow();
 
   app.on('activate', () => {
@@ -48,6 +90,16 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('will-quit', () => {
+  if (lanHttpServer) {
+    try {
+      lanHttpServer.close();
+    } catch {
+      // ignore
+    }
+  }
 });
 
 app.on('window-all-closed', () => {

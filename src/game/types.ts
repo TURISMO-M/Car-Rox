@@ -10,6 +10,38 @@ export type ControlScheme = 'buttons' | 'wheel';
 
 export type LightingPreset = 'day' | 'golden' | 'dusk';
 
+export type DrawDistance = 'near' | 'medium' | 'far';
+
+export interface RemotePlayerState {
+  id: string;
+  name: string;
+  room: string;
+  vehicleId: VehicleId;
+  paintHex: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  steerAngle: number;
+  speedKmh: number;
+  braking: boolean;
+  reversing: boolean;
+  headlights: boolean;
+  wheelSpin: number;
+  ts: number;
+}
+
+export interface LanPlayerSummary {
+  id: string;
+  name: string;
+  vehicleId: VehicleId;
+  paintHex: string;
+}
+
+export type LanConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
 export type MissionId = 'freeroam' | 'grand_lap' | 'crate_smash' | 'sky_jumps' | 'ridge_sprint';
 
 export type MissionStatus = 'idle' | 'active' | 'completed' | 'failed';

@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { Moon, Play, Sun, Sunset, Volume2, VolumeX } from 'lucide-react';
+import { Moon, Play, Sun, Sunset, Volume2, VolumeX, Wifi } from 'lucide-react';
 import { DrivingHUD } from './components/DrivingHUD';
+import { LanModal } from './components/LanModal';
+import type { MiniMapRemotePoint } from './components/MiniMap';
 import { CarRoxEngine } from './game/CarRoxEngine';
 import {
   createMissionState,
   MISSION_DEFS,
   MISSION_ORDER,
 } from './game/missions';
+import { LanMultiplayerClient } from './game/multiplayer';
 import type {
   CameraMode,
   CheckpointDef,
   ControlScheme,
+  DrawDistance,
   DriveInputs,
+  LanConnectionStatus,
+  LanPlayerSummary,
   LightingPreset,
   MissionId,
   TelemetrySnapshot,
@@ -67,9 +73,20 @@ function isLikelyTouchDevice(): boolean {
   );
 }
 
+function loadDefaultDriverName(): string {
+  try {
+    const saved = window.localStorage.getItem('carrox_driver_name');
+    if (saved && saved.trim()) return saved.trim().slice(0, 18);
+  } catch {
+    // ignore storage errors
+  }
+  return `Driver-${Math.floor(10 + Math.random() * 89)}`;
+}
+
 export function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<CarRoxEngine | null>(null);
+  const lanRef = useRef<LanMultiplayerClient | null>(null);
 
   const [started, setStarted] = useState(false);
   const [selectedMission, setSelectedMission] = useState<MissionId>('freeroam');
@@ -88,8 +105,18 @@ export function App() {
   const [tractionControl, setTractionControl] = useState(true);
   const [headlightsOn, setHeadlightsOn] = useState(false);
   const [lighting, setLighting] = useState<LightingPreset>('day');
+  const [drawDistance, setDrawDistance] = useState<DrawDistance>('medium');
   const [muted, setMuted] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const [lanOpen, setLanOpen] = useState(false);
+  const [lanStatus, setLanStatus] = useState<LanConnectionStatus>('disconnected');
+  const [lanError, setLanError] = useState<string | undefined>(undefined);
+  const [lanRoom, setLanRoom] = useState('MAIN');
+  const [lanName, setLanName] = useState(() => loadDefaultDriverName());
+  const [lanHostUrl, setLanHostUrl] = useState('');
+  const [lanPlayers, setLanPlayers] = useState<LanPlayerSummary[]>([]);
+  const [remotePoints, setRemotePoints] = useState<MiniMapRemotePoint[]>([]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -109,6 +136,43 @@ export function App() {
       engineRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    const client = new LanMultiplayerClient({
+      onStatusChange: (status, err) => {
+        setLanStatus(status);
+        setLanError(err);
+        if (status === 'disconnected') {
+          engineRef.current?.clearRemotePlayers();
+          setRemotePoints([]);
+        }
+      },
+      onSelfId: () => {},
+      onPlayersChange: (players) => setLanPlayers(players),
+      onRemoteJoined: (p) => engineRef.current?.syncRemoteJoined(p),
+      onRemoteState: (p) => engineRef.current?.syncRemoteState(p),
+      onRemoteMeta: (id, name, vId, pHex) =>
+        engineRef.current?.syncRemoteMeta(id, name, vId, pHex),
+      onRemoteLeft: (id) => engineRef.current?.removeRemotePlayer(id),
+    });
+    lanRef.current = client;
+    return () => {
+      client.disconnect(false);
+      lanRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (lanStatus !== 'connected') return;
+    const timer = window.setInterval(() => {
+      const eng = engineRef.current;
+      const lan = lanRef.current;
+      if (!eng || !lan) return;
+      lan.sendState(eng.getLocalLanPose());
+      setRemotePoints(eng.getRemoteMiniMapPoints());
+    }, 55);
+    return () => window.clearInterval(timer);
+  }, [lanStatus]);
 
   const handleStart = () => {
     setSettingsOpen(false);
@@ -130,14 +194,56 @@ export function App() {
   };
 
   const handleVehicleChange = (id: VehicleId) => {
+    const defaultPaint = VEHICLE_SPECS[id].defaultColor;
     setVehicleId(id);
-    setPaintHex(VEHICLE_SPECS[id].defaultColor);
+    setPaintHex(defaultPaint);
     engineRef.current?.setVehicle(id);
+    lanRef.current?.sendMeta({ vehicleId: id, paintHex: defaultPaint });
   };
 
   const handlePaintChange = (hex: string) => {
     setPaintHex(hex);
     engineRef.current?.setPaint(hex);
+    lanRef.current?.sendMeta({ paintHex: hex });
+  };
+
+  const handleDrawDistanceChange = (dist: DrawDistance) => {
+    setDrawDistance(dist);
+    engineRef.current?.setDrawDistance(dist);
+  };
+
+  const handleLanNameChange = (name: string) => {
+    setLanName(name);
+    try {
+      window.localStorage.setItem('carrox_driver_name', name.trim().slice(0, 18));
+    } catch {
+      // ignore storage errors
+    }
+    if (lanStatus === 'connected' && name.trim()) {
+      lanRef.current?.sendMeta({ name: name.trim().slice(0, 18) });
+    }
+  };
+
+  const handleJoinLan = () => {
+    const eng = engineRef.current;
+    const pose = eng?.getLocalLanPose() ?? { x: 154, y: 0.7, z: 72, yaw: 0 };
+    lanRef.current?.connect({
+      hostUrl: lanHostUrl.trim() || undefined,
+      room: lanRoom.trim().toUpperCase() || 'MAIN',
+      name: lanName.trim().slice(0, 18) || 'Driver',
+      vehicleId,
+      paintHex,
+      x: pose.x,
+      y: pose.y,
+      z: pose.z,
+      yaw: pose.yaw,
+    });
+  };
+
+  const handleLeaveLan = () => {
+    lanRef.current?.disconnect(true);
+    engineRef.current?.clearRemotePlayers();
+    setRemotePoints([]);
   };
 
   const handleCycleCamera = () => {
@@ -206,8 +312,22 @@ export function App() {
       {/* Sleek left-side Home Menu leaving the live 3D car framed clearly on the right */}
       {!started && !webglError && (
         <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between bg-gradient-to-r from-[#0b1018]/86 via-[#0b1018]/32 to-transparent safe-area-hud">
-          {/* Top-right compact lighting & sound icons */}
+          {/* Top-right compact LAN, lighting & sound icons */}
           <div className="pointer-events-auto flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setLanOpen(true)}
+              title="LAN Multiplayer"
+              aria-label="LAN Multiplayer"
+              className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                lanStatus === 'connected'
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-300'
+                  : 'border-white/15 bg-[#0d131c]/70 text-slate-200 hover:bg-[#172130]'
+              }`}
+            >
+              <Wifi className="h-4 w-4" />
+              <span>{lanStatus === 'connected' ? `LAN ${lanPlayers.length + 1}` : 'LAN'}</span>
+            </button>
             {([
               { id: 'day', icon: Sun, label: 'Day' },
               { id: 'golden', icon: Sunset, label: 'Golden hour' },
@@ -350,6 +470,9 @@ export function App() {
           roadPolyline={roadPolyline}
           pads={pads}
           checkpoints={checkpoints}
+          remotePlayers={remotePoints}
+          lanStatus={lanStatus}
+          lanCount={lanPlayers.length + 1}
           vehicleId={vehicleId}
           paintHex={paintHex}
           cameraMode={cameraMode}
@@ -359,9 +482,11 @@ export function App() {
           tractionControl={tractionControl}
           headlightsOn={headlightsOn}
           lighting={lighting}
+          drawDistance={drawDistance}
           muted={muted}
           settingsOpen={settingsOpen}
           onToggleSettings={() => setSettingsOpen((v) => !v)}
+          onOpenLan={() => setLanOpen(true)}
           onReturnToMenu={handleReturnToMenu}
           onStartMission={handleStartMission}
           onVehicleChange={handleVehicleChange}
@@ -374,6 +499,7 @@ export function App() {
           onToggleTractionControl={handleToggleTraction}
           onToggleHeadlights={handleToggleHeadlights}
           onLightingChange={handleLightingChange}
+          onDrawDistanceChange={handleDrawDistanceChange}
           onSpeedUnitChange={(u) => engineRef.current?.setSpeedUnit(u)}
           onToggleMute={handleToggleMute}
           onReset={() => engineRef.current?.resetCar()}
@@ -382,6 +508,22 @@ export function App() {
           onTouchInput={handleTouchInput}
         />
       )}
+
+      <LanModal
+        open={lanOpen}
+        status={lanStatus}
+        error={lanError}
+        room={lanRoom}
+        playerName={lanName}
+        hostUrl={lanHostUrl}
+        players={lanPlayers}
+        onClose={() => setLanOpen(false)}
+        onChangeRoom={setLanRoom}
+        onChangeName={handleLanNameChange}
+        onChangeHost={setLanHostUrl}
+        onJoin={handleJoinLan}
+        onLeave={handleLeaveLan}
+      />
     </div>
   );
 }

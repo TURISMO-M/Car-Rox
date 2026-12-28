@@ -9,6 +9,7 @@ import {
   Trophy,
   Volume2,
   VolumeX,
+  Wifi,
   X,
 } from 'lucide-react';
 import { getNextMissionId, loadMissionBestTimes, MISSION_DEFS, MISSION_ORDER } from '../game/missions';
@@ -16,7 +17,9 @@ import type {
   CameraMode,
   CheckpointDef,
   ControlScheme,
+  DrawDistance,
   DriveInputs,
+  LanConnectionStatus,
   LightingPreset,
   MissionId,
   TelemetrySnapshot,
@@ -25,7 +28,7 @@ import type {
 } from '../game/types';
 import { VEHICLE_ORDER, VEHICLE_SPECS } from '../game/vehicles';
 import type { MiniMapRoadRect } from '../game/world';
-import { MiniMap } from './MiniMap';
+import { MiniMap, type MiniMapRemotePoint } from './MiniMap';
 import { TouchControls } from './TouchControls';
 
 interface DrivingHUDProps {
@@ -33,6 +36,9 @@ interface DrivingHUDProps {
   roadPolyline: { x: number; z: number }[];
   pads: MiniMapRoadRect[];
   checkpoints: CheckpointDef[];
+  remotePlayers: MiniMapRemotePoint[];
+  lanStatus: LanConnectionStatus;
+  lanCount: number;
   vehicleId: VehicleId;
   paintHex: string;
   cameraMode: CameraMode;
@@ -42,9 +48,11 @@ interface DrivingHUDProps {
   tractionControl: boolean;
   headlightsOn: boolean;
   lighting: LightingPreset;
+  drawDistance: DrawDistance;
   muted: boolean;
   settingsOpen: boolean;
   onToggleSettings: () => void;
+  onOpenLan: () => void;
   onReturnToMenu: () => void;
   onStartMission: (id: MissionId) => void;
   onVehicleChange: (id: VehicleId) => void;
@@ -57,6 +65,7 @@ interface DrivingHUDProps {
   onToggleTractionControl: () => void;
   onToggleHeadlights: () => void;
   onLightingChange: (preset: LightingPreset) => void;
+  onDrawDistanceChange: (dist: DrawDistance) => void;
   onSpeedUnitChange: (unit: 'kmh' | 'mph') => void;
   onToggleMute: () => void;
   onReset: () => void;
@@ -79,6 +88,9 @@ export function DrivingHUD({
   roadPolyline,
   pads,
   checkpoints,
+  remotePlayers,
+  lanStatus,
+  lanCount,
   vehicleId,
   paintHex,
   cameraMode,
@@ -88,9 +100,11 @@ export function DrivingHUD({
   tractionControl,
   headlightsOn,
   lighting,
+  drawDistance,
   muted,
   settingsOpen,
   onToggleSettings,
+  onOpenLan,
   onReturnToMenu,
   onStartMission,
   onVehicleChange,
@@ -103,6 +117,7 @@ export function DrivingHUD({
   onToggleTractionControl,
   onToggleHeadlights,
   onLightingChange,
+  onDrawDistanceChange,
   onSpeedUnitChange,
   onToggleMute,
   onReset,
@@ -134,6 +149,7 @@ export function DrivingHUD({
           activeCheckpoint={telemetry.checkpointIndex}
           missionId={mission.id}
           targetPos={telemetry.targetPos}
+          remotePlayers={remotePlayers}
           carX={telemetry.x}
           carZ={telemetry.z}
           carYaw={telemetry.yaw}
@@ -175,8 +191,24 @@ export function DrivingHUD({
         )}
       </div>
 
-      {/* Top-right: ultra-minimal 3 buttons (Cam, Reset, Menu) */}
+      {/* Top-right: ultra-minimal buttons (LAN, Cam, Reset, Menu) */}
       <div className="pointer-events-auto fixed right-3 top-3 flex items-center gap-1.5 sm:right-4 sm:top-4">
+        <button
+          type="button"
+          onClick={onOpenLan}
+          className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap ${
+            lanStatus === 'connected'
+              ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-300'
+              : 'border-white/15 bg-[#0d131c]/75 text-slate-200 hover:bg-[#172130]'
+          }`}
+          title="LAN Multiplayer"
+        >
+          <Wifi className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">
+            {lanStatus === 'connected' ? `LAN ${lanCount}` : 'LAN'}
+          </span>
+        </button>
+
         <button
           type="button"
           onClick={onCycleCamera}
@@ -296,7 +328,7 @@ export function DrivingHUD({
         </div>
       )}
 
-      {/* Bottom-center: ultra-slim speed + gear + hairline RPM bar pinned to very bottom edge */}
+      {/* Bottom-center: ultra-slim speed + gear + hairline RPM bar */}
       <div className="fixed bottom-3 left-1/2 -translate-x-1/2 sm:bottom-4">
         <div className="flex flex-col items-center gap-1 rounded-xl border border-white/14 bg-[#0d131c]/78 px-3.5 py-1.5 shadow-lg">
           <div className="flex items-baseline gap-2.5">
@@ -501,6 +533,31 @@ export function DrivingHUD({
                     }`}
                   >
                     {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Draw Distance (Streaming LOD) */}
+            <div>
+              <div className="mb-1.5 font-medium text-slate-300">Render Distance</div>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/5 p-0.5">
+                {([
+                  { id: 'near', label: 'Near' },
+                  { id: 'medium', label: 'Medium' },
+                  { id: 'far', label: 'Far' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onDrawDistanceChange(opt.id)}
+                    className={`rounded-md py-1.5 ${
+                      drawDistance === opt.id
+                        ? 'bg-amber-500 text-slate-950 font-semibold'
+                        : 'text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
                   </button>
                 ))}
               </div>

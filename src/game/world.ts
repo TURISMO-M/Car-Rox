@@ -66,6 +66,7 @@ export interface BuiltWorld {
     activeCpIndex: number,
     elapsed: number,
   ) => void;
+  updateStreaming: (focusX: number, focusZ: number, renderRadius: number) => void;
   resetDynamicProps: () => void;
   getNearestMissionCrate: (x: number, z: number) => { x: number; z: number } | null;
   getNearestRamp: (x: number, z: number) => { x: number; z: number };
@@ -153,6 +154,20 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
   const track = <T extends { dispose: () => void }>(d: T): T => {
     disposables.push(d);
     return d;
+  };
+
+  // Spatial streaming cells: keep far places unrendered until the player approaches
+  interface StreamingCell {
+    x: number;
+    z: number;
+    radius: number;
+    obj: THREE.Object3D;
+    visible: boolean;
+  }
+  const streamingCells: StreamingCell[] = [];
+  const registerStreamable = (obj: THREE.Object3D, x: number, z: number, radius = 14) => {
+    streamingCells.push({ x, z, radius, obj, visible: true });
+    group.add(obj);
   };
 
   // Sample closed circuit spline into fast lookup arrays
@@ -459,91 +474,142 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
   waterMesh.receiveShadow = true;
   group.add(waterMesh);
 
-  // Single vertex-colored big terrain heightfield mesh (128x128 over 680x680m!)
+  // Chunked vertex-colored big terrain heightfield (6x6 = 36 spatial chunks for distance streaming!)
   const terrainSize = 680;
-  const terrainSegs = 124;
-  const terrainGeom = track(new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs));
-  terrainGeom.rotateX(-Math.PI / 2);
-  const posAttr = terrainGeom.attributes.position;
-  const colors = new Float32Array(posAttr.count * 3);
+  const chunkGrid = 6;
+  const chunkWorldSize = terrainSize / chunkGrid;
+  const chunkSegs = 22;
   const tmpColor = new THREE.Color();
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const x = posAttr.getX(i);
-    const z = posAttr.getZ(i);
-    const sample = sampleBaseTerrain(x, z);
-    posAttr.setY(i, sample.height);
-
-    const checker = ((Math.floor(x / 10) + Math.floor(z / 10)) & 1) === 0 ? 1.0 : 0.94;
-    if (sample.surface === 'sand' || sample.height < -0.2) {
-      tmpColor.setHex(0xd6be86).multiplyScalar(checker);
-    } else if (sample.surface === 'dirt') {
-      tmpColor.setHex(0x9a7149).multiplyScalar(checker);
-    } else if (sample.height > 7.5) {
-      tmpColor.setHex(0x6d7782).multiplyScalar(checker);
-    } else if (sample.height > 4.2) {
-      tmpColor.setHex(0x47733a).multiplyScalar(checker);
-    } else {
-      tmpColor.setHex(0x5b8e46).multiplyScalar(checker);
-    }
-    colors[i * 3] = tmpColor.r;
-    colors[i * 3 + 1] = tmpColor.g;
-    colors[i * 3 + 2] = tmpColor.b;
-  }
-  terrainGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  terrainGeom.computeVertexNormals();
 
   const terrainMat = track(
     new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.0,
-      flatShading: true,
+      roughness: 0.9,
+      metalness: 0.02,
     }),
   );
-  const terrainMesh = new THREE.Mesh(terrainGeom, terrainMat);
-  terrainMesh.receiveShadow = true;
-  group.add(terrainMesh);
 
-  // Build continuous smooth ribbon mesh for the Grand Circuit track
-  const asphaltMat = track(
-    new THREE.MeshStandardMaterial({
+  for (let gz = 0; gz < chunkGrid; gz++) {
+    for (let gx = 0; gx < chunkGrid; gx++) {
+      const cx = -terrainSize * 0.5 + (gx + 0.5) * chunkWorldSize;
+      const cz = -terrainSize * 0.5 + (gz + 0.5) * chunkWorldSize;
+      const cGeom = track(new THREE.PlaneGeometry(chunkWorldSize + 0.4, chunkWorldSize + 0.4, chunkSegs, chunkSegs));
+      cGeom.rotateX(-Math.PI / 2);
+      const posAttr = cGeom.attributes.position;
+      const colors = new Float32Array(posAttr.count * 3);
+
+      for (let i = 0; i < posAttr.count; i++) {
+        const wx = posAttr.getX(i) + cx;
+        const wz = posAttr.getZ(i) + cz;
+        const sample = sampleBaseTerrain(wx, wz);
+        posAttr.setY(i, sample.height);
+
+        const subtleNoise = 0.95 + Math.sin(wx * 0.09) * Math.cos(wz * 0.09) * 0.05;
+        if (sample.surface === 'sand' || sample.height < -0.2) {
+          tmpColor.setHex(0xd6be86).multiplyScalar(subtleNoise);
+        } else if (sample.surface === 'dirt') {
+          tmpColor.setHex(0x88613c).multiplyScalar(subtleNoise);
+        } else if (sample.height > 7.5) {
+          tmpColor.setHex(0x646e7a).multiplyScalar(subtleNoise);
+        } else if (sample.height > 4.2) {
+          tmpColor.setHex(0x3f6b34).multiplyScalar(subtleNoise);
+        } else {
+          tmpColor.setHex(0x528240).multiplyScalar(subtleNoise);
+        }
+        colors[i * 3] = tmpColor.r;
+        colors[i * 3 + 1] = tmpColor.g;
+        colors[i * 3 + 2] = tmpColor.b;
+      }
+      cGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      cGeom.computeVertexNormals();
+      cGeom.computeBoundingSphere();
+
+      const cMesh = new THREE.Mesh(cGeom, terrainMat);
+      cMesh.position.set(cx, 0, cz);
+      cMesh.receiveShadow = true;
+      cMesh.frustumCulled = true;
+      registerStreamable(cMesh, cx, cz, chunkWorldSize * 0.72);
+    }
+  }
+
+  // Damp, mirror-like reflective clearcoat asphalt material (reflects sky, sun & red brake lights!)
+  textures.asphalt.repeat.set(1, 1);
+  textures.asphaltRoughness.repeat.set(1, 1);
+  textures.asphaltBump.repeat.set(1, 1);
+
+  const asphaltRoadMat = track(
+    new THREE.MeshPhysicalMaterial({
       map: textures.asphalt,
-      roughness: 0.85,
-      metalness: 0.05,
+      roughnessMap: textures.asphaltRoughness,
+      bumpMap: textures.asphaltBump,
+      bumpScale: 0.015,
+      roughness: 0.36,
+      metalness: 0.42,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.07,
+      envMapIntensity: 2.1,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
   );
+
+  // Separate tiled wet mirror material for flat plaza & connector pads
+  const plazaColorTex = track(textures.asphalt.clone());
+  plazaColorTex.needsUpdate = true;
+  plazaColorTex.repeat.set(6, 6);
+  const plazaRoughTex = track(textures.asphaltRoughness.clone());
+  plazaRoughTex.needsUpdate = true;
+  plazaRoughTex.repeat.set(6, 6);
+  const asphaltPadMat = track(
+    new THREE.MeshPhysicalMaterial({
+      map: plazaColorTex,
+      roughnessMap: plazaRoughTex,
+      roughness: 0.32,
+      metalness: 0.46,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 2.25,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    }),
+  );
+
   const dirtMat = track(
     new THREE.MeshStandardMaterial({
       map: textures.dirt,
-      roughness: 0.96,
-      metalness: 0.0,
+      roughness: 0.9,
+      metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
   );
   const lineWhiteMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0xedf2f7,
-      roughness: 0.72,
+      color: 0xf1f5f9,
+      roughness: 0.32,
+      metalness: 0.12,
       polygonOffset: true,
       polygonOffsetFactor: -2,
     }),
   );
-  const curbRedMat = track(new THREE.MeshStandardMaterial({ color: 0xc93a2b, roughness: 0.76 }));
-  const curbWhiteMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.76 }));
-  const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.88 }));
+  const curbRedMat = track(new THREE.MeshStandardMaterial({ color: 0xc93a2b, roughness: 0.56 }));
+  const curbWhiteMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.56 }));
+  const concreteMat = track(new THREE.MeshStandardMaterial({ color: 0x687280, roughness: 0.78 }));
   const amberMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xf59e0b,
       emissive: 0xd97706,
-      emissiveIntensity: 0.25,
-      roughness: 0.45,
+      emissiveIntensity: 0.3,
+      roughness: 0.4,
     }),
   );
-  const darkMetalMat = track(new THREE.MeshStandardMaterial({ color: 0x242c38, roughness: 0.55, metalness: 0.6 }));
+  const darkMetalMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0x202836,
+      roughness: 0.38,
+      metalness: 0.72,
+    }),
+  );
 
   const buildRoadRibbon = () => {
     const verts: number[] = [];
@@ -563,7 +629,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       const rz = s.z + s.nz * ROAD_HALF_WIDTH;
       const ry = s.y + 0.08;
       verts.push(lx, ry, lz, rx, ry, rz);
-      uvs.push(0, accLen * 0.08, 1, accLen * 0.08);
+      uvs.push(0, accLen * 0.06, 1, accLen * 0.06);
       if (i < ROAD_SAMPLE_COUNT) {
         const b = i * 2;
         indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
@@ -575,46 +641,62 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     rGeom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     rGeom.setIndex(indices);
     rGeom.computeVertexNormals();
-    const roadMesh = new THREE.Mesh(rGeom, asphaltMat);
+    const roadMesh = new THREE.Mesh(rGeom, asphaltRoadMat);
     roadMesh.receiveShadow = true;
     group.add(roadMesh);
 
-    // Center dashed stripe + alternating roadside edge curbs
+    // Group center dashes & curbs into spatial buckets along the track for smooth culling
+    const bucketMap = new Map<string, THREE.Group>();
+    const getBucket = (x: number, z: number) => {
+      const bx = Math.round(x / 100);
+      const bz = Math.round(z / 100);
+      const key = `${bx}_${bz}`;
+      let g = bucketMap.get(key);
+      if (!g) {
+        g = new THREE.Group();
+        bucketMap.set(key, g);
+        registerStreamable(g, bx * 100, bz * 100, 68);
+      }
+      return g;
+    };
+
     const dashG = track(new THREE.BoxGeometry(0.42, 0.04, 4.6));
     const curbG = track(new THREE.BoxGeometry(0.95, 0.16, 4.8));
     for (let i = 0; i < ROAD_SAMPLE_COUNT; i += 2) {
       const s = roadSamples[i];
       const yaw = Math.atan2(s.tx, s.tz);
+      const bg = getBucket(s.x, s.z);
       if (i % 4 === 0) {
         const d = new THREE.Mesh(dashG, lineWhiteMat);
         d.position.set(s.x, s.y + 0.1, s.z);
         d.rotation.y = yaw;
-        group.add(d);
+        bg.add(d);
       }
       const mat = i % 4 === 0 ? curbRedMat : curbWhiteMat;
       const cL = new THREE.Mesh(curbG, mat);
       cL.position.set(s.x - s.nx * (ROAD_HALF_WIDTH + 0.45), s.y + 0.08, s.z - s.nz * (ROAD_HALF_WIDTH + 0.45));
       cL.rotation.y = yaw;
       cL.receiveShadow = true;
-      group.add(cL);
+      bg.add(cL);
     }
   };
   buildRoadRibbon();
 
-  // Flat Stunt Plaza asphalt apron + West Dirt Rally pad + cross-island connector road
+  // Flat Stunt Plaza mirror-wet asphalt apron + West Dirt Rally pad + cross-island connector road
   const addFlatPad = (x: number, z: number, w: number, l: number, mat: THREE.Material, y: number) => {
     const g = track(new THREE.PlaneGeometry(w, l));
     g.rotateX(-Math.PI / 2);
     const mesh = new THREE.Mesh(g, mat);
     mesh.position.set(x, y, z);
     mesh.receiveShadow = true;
-    group.add(mesh);
+    registerStreamable(mesh, x, z, Math.max(w, l) * 0.65);
   };
-  addFlatPad(PLAZA_CENTER_X, PLAZA_CENTER_Z, PLAZA_RADIUS_X * 1.8, PLAZA_RADIUS_Z * 1.8, asphaltMat, 0.04);
+  addFlatPad(PLAZA_CENTER_X, PLAZA_CENTER_Z, PLAZA_RADIUS_X * 1.8, PLAZA_RADIUS_Z * 1.8, asphaltPadMat, 0.04);
   addFlatPad(DIRT_CENTER_X, DIRT_CENTER_Z, DIRT_RADIUS_X * 1.75, DIRT_RADIUS_Z * 1.75, dirtMat, 0.19);
-  addFlatPad(-12, 10, 336, 17, asphaltMat, 0.09);
+  addFlatPad(-12, 10, 336, 17, asphaltPadMat, 0.09);
 
   // Start / Finish checkerboard & Grand Gantry arch on East Grand Straight (154, 52)
+  const startLines = new THREE.Group();
   const sqGeom = track(new THREE.PlaneGeometry(1.8, 1.8));
   sqGeom.rotateX(-Math.PI / 2);
   for (let row = 0; row < 2; row++) {
@@ -622,10 +704,11 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       if ((row + col) % 2 === 0) {
         const sq = new THREE.Mesh(sqGeom, lineWhiteMat);
         sq.position.set(154 - 9 + 0.9 + col * 1.8, 0.11, 52 + (row - 0.5) * 1.8);
-        group.add(sq);
+        startLines.add(sq);
       }
     }
   }
+  registerStreamable(startLines, 154, 52, 14);
   const buildGantry = () => {
     const gantry = new THREE.Group();
     gantry.position.set(154, 0, 52);
@@ -656,7 +739,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     const stripe = new THREE.Mesh(track(new THREE.BoxGeometry(18, 0.65, 1.92)), darkMetalMat);
     stripe.position.set(0, 8.1, 0);
     gantry.add(stripe);
-    group.add(gantry);
+    registerStreamable(gantry, 154, 52, 16);
   };
   buildGantry();
 
@@ -703,7 +786,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       wedge.receiveShadow = true;
       rg.add(wedge);
     }
-    group.add(rg);
+    registerStreamable(rg, r.x, r.z, Math.max(r.width, r.length) * 0.7);
   }
 
   // Suspension washboard bumps
@@ -719,38 +802,72 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     group.add(mesh);
   }
 
-  // Pit garage complex beside start straight
+  // Detailed Pit garage complex beside start straight (overhang, columns, illuminated bays, roof units)
   const buildPitGarage = () => {
     const gx = 180;
     const gz = 54;
     const baseY = sampleBaseTerrain(gx, gz).height;
     const garage = new THREE.Group();
     garage.position.set(gx, baseY, gz);
-    const wallMat = track(new THREE.MeshStandardMaterial({ color: 0xdfe6ee, roughness: 0.78 }));
-    const roofMat = track(new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.68, metalness: 0.25 }));
+    const wallMat = track(new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.62, metalness: 0.08 }));
+    const roofMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.52, metalness: 0.35 }));
+    const bayLightMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff8dc,
+        emissive: 0xffe4a8,
+        emissiveIntensity: 0.85,
+        roughness: 0.3,
+      }),
+    );
 
-    const main = new THREE.Mesh(track(new THREE.BoxGeometry(12, 5.6, 30)), wallMat);
-    main.position.y = 2.8;
+    const main = new THREE.Mesh(track(new THREE.BoxGeometry(12, 5.8, 30)), wallMat);
+    main.position.y = 2.9;
     main.castShadow = true;
     main.receiveShadow = true;
     garage.add(main);
 
-    const trim = new THREE.Mesh(track(new THREE.BoxGeometry(12.6, 0.95, 30.6)), amberMat);
-    trim.position.y = 5.75;
+    // Cantilevered overhang canopy + support columns
+    const canopy = new THREE.Mesh(track(new THREE.BoxGeometry(4.2, 0.35, 31.2)), roofMat);
+    canopy.position.set(-7.6, 4.9, 0);
+    canopy.castShadow = true;
+    garage.add(canopy);
+    const colGeom = track(new THREE.CylinderGeometry(0.18, 0.2, 4.9, 10));
+    for (const cz of [-13.5, -4.5, 4.5, 13.5]) {
+      const col = new THREE.Mesh(colGeom, darkMetalMat);
+      col.position.set(-9.2, 2.45, cz);
+      col.castShadow = true;
+      garage.add(col);
+    }
+
+    const trim = new THREE.Mesh(track(new THREE.BoxGeometry(12.6, 0.82, 30.6)), amberMat);
+    trim.position.y = 5.9;
     garage.add(trim);
 
-    const roof = new THREE.Mesh(track(new THREE.BoxGeometry(13.2, 0.5, 31.2)), roofMat);
-    roof.position.y = 6.35;
+    const roof = new THREE.Mesh(track(new THREE.BoxGeometry(13.2, 0.48, 31.2)), roofMat);
+    roof.position.y = 6.42;
     garage.add(roof);
 
-    const bayGeom = track(new THREE.BoxGeometry(0.25, 3.8, 6.2));
+    // Rooftop HVAC units
+    const hvacG = track(new THREE.BoxGeometry(2.8, 0.9, 2.2));
+    for (const hz of [-7, 2, 10]) {
+      const hvac = new THREE.Mesh(hvacG, concreteMat);
+      hvac.position.set(1.2, 7.1, hz);
+      garage.add(hvac);
+    }
+
+    // Garage bays with glowing interior strip lights
+    const bayGeom = track(new THREE.BoxGeometry(0.25, 3.8, 6.4));
+    const stripG = track(new THREE.BoxGeometry(0.28, 0.14, 5.2));
     for (const bz of [-9, 0, 9]) {
       const bay = new THREE.Mesh(bayGeom, darkMetalMat);
       bay.position.set(-6.05, 1.9, bz);
       garage.add(bay);
+      const strip = new THREE.Mesh(stripG, bayLightMat);
+      strip.position.set(-6.12, 4.1, bz);
+      garage.add(strip);
     }
 
-    group.add(garage);
+    registerStreamable(garage, gx, gz, 26);
     colliders.push({
       type: 'box',
       x: gx,
@@ -766,57 +883,69 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
   };
   buildPitGarage();
 
-  // Coastal Lighthouse perched on NE rocky headland hill
+  // Detailed Tapered Cylindrical Coastal Lighthouse on NE rocky headland
   const buildLighthouse = () => {
     const lx = 196;
     const lz = -196;
     const baseY = sampleBaseTerrain(lx, lz).height;
     const lh = new THREE.Group();
     lh.position.set(lx, baseY - 0.5, lz);
-    const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xedf2f7, roughness: 0.72 }));
-    const redMat = track(new THREE.MeshStandardMaterial({ color: 0xc93a2b, roughness: 0.68 }));
+    const whiteMat = track(new THREE.MeshStandardMaterial({ color: 0xedf2f7, roughness: 0.62 }));
+    const redMat = track(new THREE.MeshStandardMaterial({ color: 0xc93a2b, roughness: 0.58 }));
 
-    const base = new THREE.Mesh(track(new THREE.BoxGeometry(9.5, 2.8, 9.5)), concreteMat);
-    base.position.y = 1.4;
+    const base = new THREE.Mesh(track(new THREE.CylinderGeometry(5.2, 6.0, 3.2, 20)), concreteMat);
+    base.position.y = 1.6;
     lh.add(base);
 
     for (let i = 0; i < 6; i++) {
-      const s = 6.6 - i * 0.54;
-      const seg = new THREE.Mesh(track(new THREE.BoxGeometry(s, 3.8, s)), i % 2 === 0 ? whiteMat : redMat);
-      seg.position.y = 4.6 + i * 3.8;
+      const rBot = 3.8 - i * 0.28;
+      const rTop = rBot - 0.28;
+      const seg = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(rTop, rBot, 3.8, 20)),
+        i % 2 === 0 ? whiteMat : redMat,
+      );
+      seg.position.y = 5.1 + i * 3.8;
       seg.castShadow = true;
       lh.add(seg);
     }
+    // Gallery deck + railing
+    const gallery = new THREE.Mesh(track(new THREE.CylinderGeometry(2.85, 2.55, 0.5, 20)), darkMetalMat);
+    gallery.position.y = 26.2;
+    lh.add(gallery);
+    const rail = new THREE.Mesh(track(new THREE.TorusGeometry(2.75, 0.08, 8, 22)), darkMetalMat);
+    rail.rotation.x = Math.PI / 2;
+    rail.position.y = 27.1;
+    lh.add(rail);
     const lantern = new THREE.Mesh(
-      track(new THREE.BoxGeometry(3.8, 2.6, 3.8)),
-      track(new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.4, roughness: 0.2 })),
+      track(new THREE.CylinderGeometry(1.7, 1.7, 2.8, 16)),
+      track(new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.9, roughness: 0.15 })),
     );
-    lantern.position.y = 26.8;
+    lantern.position.y = 27.8;
     lh.add(lantern);
-    const cap = new THREE.Mesh(track(new THREE.BoxGeometry(4.8, 1.2, 4.8)), darkMetalMat);
-    cap.position.y = 28.6;
+    const cap = new THREE.Mesh(track(new THREE.ConeGeometry(2.2, 2.2, 16)), darkMetalMat);
+    cap.position.y = 30.3;
     lh.add(cap);
-    group.add(lh);
+    registerStreamable(lh, lx, lz, 20);
 
     colliders.push({
-      type: 'box',
+      type: 'circle',
       x: lx,
       z: lz,
       halfX: 4.8,
       halfZ: 4.8,
-      radius: 5.2,
+      radius: 5.0,
       minY: 0,
-      maxY: baseY + 30,
+      maxY: baseY + 32,
       yaw: 0,
       restitution: 0.35,
     });
   };
   buildLighthouse();
 
-  // Instanced blocky pine & oak trees spread across the huge rolling island
+  // Chunked detailed multi-lobe low-poly trees (tapered trunks + faceted organic crowns!)
   const buildTrees = () => {
     const rng = makeRng(2026);
-    const placements: { x: number; y: number; z: number; scale: number; tint: number }[] = [];
+    const placements: { x: number; y: number; z: number; scale: number; tint: number; autumn: boolean }[] = [];
 
     for (let i = 0; i < 420; i++) {
       const angle = rng() * Math.PI * 2;
@@ -833,135 +962,178 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
 
       const ty = sampleBaseTerrain(x, z).height;
       if (ty < -0.15) continue;
-      placements.push({ x, y: ty, z, scale: 0.9 + rng() * 0.65, tint: 0.8 + rng() * 0.38 });
+      placements.push({
+        x,
+        y: ty,
+        z,
+        scale: 0.9 + rng() * 0.65,
+        tint: 0.8 + rng() * 0.38,
+        autumn: placements.length % 11 === 0,
+      });
       if (placements.length >= 240) break;
     }
 
-    const count = placements.length;
-    const trunkGeom = track(new THREE.BoxGeometry(1.0, 3.6, 1.0));
-    const trunkMat = track(new THREE.MeshStandardMaterial({ color: 0x6b4a2f, roughness: 0.94 }));
-    const f1Geom = track(new THREE.BoxGeometry(4.4, 2.5, 4.4));
-    const f2Geom = track(new THREE.BoxGeometry(3.2, 2.2, 3.2));
-    const f3Geom = track(new THREE.BoxGeometry(2.0, 2.0, 2.0));
-    const foliageMat = track(new THREE.MeshStandardMaterial({ color: 0x3b7a3d, roughness: 0.88 }));
-
-    const trunks = new THREE.InstancedMesh(trunkGeom, trunkMat, count);
-    const f1 = new THREE.InstancedMesh(f1Geom, foliageMat, count);
-    const f2 = new THREE.InstancedMesh(f2Geom, foliageMat, count);
-    const f3 = new THREE.InstancedMesh(f3Geom, foliageMat, count);
-    trunks.castShadow = true;
-    f1.castShadow = true;
-    f2.castShadow = true;
-    f1.receiveShadow = true;
-
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    placements.forEach((p, idx) => {
-      const s = p.scale;
-      dummy.position.set(p.x, p.y + 1.8 * s, p.z);
-      dummy.scale.set(s, s, s);
-      dummy.rotation.y = (idx * 1.4) % Math.PI;
-      dummy.updateMatrix();
-      trunks.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(p.x, p.y + 4.3 * s, p.z);
-      dummy.updateMatrix();
-      f1.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(p.x, p.y + 6.3 * s, p.z);
-      dummy.updateMatrix();
-      f2.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(p.x, p.y + 8.1 * s, p.z);
-      dummy.updateMatrix();
-      f3.setMatrixAt(idx, dummy.matrix);
-
-      const autumn = idx % 11 === 0;
-      if (autumn) {
-        col.setRGB(0.68 * p.tint, 0.44 * p.tint, 0.18 * p.tint);
-      } else {
-        col.setRGB(0.24 * p.tint, 0.48 * p.tint, 0.24 * p.tint);
+    // Group trees into spatial cell buckets so distant groves don't render at all
+    const buckets = new Map<string, typeof placements>();
+    for (const p of placements) {
+      const bx = Math.round(p.x / 100);
+      const bz = Math.round(p.z / 100);
+      const key = `${bx}_${bz}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
       }
-      f1.setColorAt(idx, col);
-      f2.setColorAt(idx, col);
-      f3.setColorAt(idx, col);
+      list.push(p);
 
       colliders.push({
         type: 'circle',
         x: p.x,
         z: p.z,
-        halfX: 0.7 * s,
-        halfZ: 0.7 * s,
-        radius: 0.76 * s,
+        halfX: 0.65 * p.scale,
+        halfZ: 0.65 * p.scale,
+        radius: 0.72 * p.scale,
         minY: p.y - 1,
-        maxY: p.y + 5 * s,
+        maxY: p.y + 5 * p.scale,
         yaw: 0,
         restitution: 0.3,
       });
-    });
+    }
 
-    [trunks, f1, f2, f3].forEach((m) => {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      m.computeBoundingSphere();
-      group.add(m);
+    const trunkGeom = track(new THREE.CylinderGeometry(0.32, 0.54, 3.8, 7));
+    const trunkMat = track(new THREE.MeshStandardMaterial({ color: 0x5c3e26, roughness: 0.94 }));
+    const f1Geom = track(new THREE.IcosahedronGeometry(2.35, 1));
+    const f2Geom = track(new THREE.IcosahedronGeometry(1.75, 1));
+    const f3Geom = track(new THREE.IcosahedronGeometry(1.2, 0));
+    const foliageMat = track(new THREE.MeshStandardMaterial({ color: 0x3b7a3d, roughness: 0.86 }));
+
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    buckets.forEach((list, key) => {
+      const [bxS, bzS] = key.split('_');
+      const cellGroup = new THREE.Group();
+      const count = list.length;
+      const trunks = new THREE.InstancedMesh(trunkGeom, trunkMat, count);
+      const f1 = new THREE.InstancedMesh(f1Geom, foliageMat, count);
+      const f2 = new THREE.InstancedMesh(f2Geom, foliageMat, count);
+      const f3 = new THREE.InstancedMesh(f3Geom, foliageMat, count);
+      trunks.castShadow = true;
+      f1.castShadow = true;
+      f1.receiveShadow = true;
+
+      list.forEach((p, idx) => {
+        const s = p.scale;
+        dummy.position.set(p.x, p.y + 1.85 * s, p.z);
+        dummy.scale.set(s, s, s);
+        dummy.rotation.set(0, (idx * 1.4) % Math.PI, 0);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(p.x, p.y + 4.3 * s, p.z);
+        dummy.scale.set(s * 1.08, s * 0.88, s * 1.02);
+        dummy.updateMatrix();
+        f1.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(p.x + 0.5 * s, p.y + 5.7 * s, p.z - 0.3 * s);
+        dummy.scale.set(s, s * 0.92, s);
+        dummy.updateMatrix();
+        f2.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(p.x - 0.35 * s, p.y + 6.9 * s, p.z + 0.25 * s);
+        dummy.scale.set(s, s * 0.95, s);
+        dummy.updateMatrix();
+        f3.setMatrixAt(idx, dummy.matrix);
+
+        if (p.autumn) {
+          col.setRGB(0.68 * p.tint, 0.42 * p.tint, 0.16 * p.tint);
+        } else {
+          col.setRGB(0.22 * p.tint, 0.46 * p.tint, 0.24 * p.tint);
+        }
+        f1.setColorAt(idx, col);
+        f2.setColorAt(idx, col);
+        f3.setColorAt(idx, col);
+      });
+
+      [trunks, f1, f2, f3].forEach((m) => {
+        m.instanceMatrix.needsUpdate = true;
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+        m.computeBoundingSphere();
+        cellGroup.add(m);
+      });
+      registerStreamable(cellGroup, Number(bxS) * 100, Number(bzS) * 100, 74);
     });
   };
   buildTrees();
 
-  // Instanced blocky coastal boulders / rock cliffs around outer beach rim
+  // Chunked sculpted faceted coastal boulders around outer beach rim
   const buildRocks = () => {
     const rng = makeRng(909);
-    const rocks: { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number }[] = [];
+    const buckets = new Map<string, { x: number; y: number; z: number; sx: number; sy: number; sz: number; ry: number; rx: number }[]>();
     for (let i = 0; i < 64; i++) {
       const a = (i / 64) * Math.PI * 2 + (rng() - 0.5) * 0.06;
       const rad = 242 + rng() * 24;
       const x = Math.cos(a) * rad * 1.03;
       const z = Math.sin(a) * rad * 1.05;
-      rocks.push({
+      const rk = {
         x,
         y: sampleBaseTerrain(x, z).height,
         z,
-        sx: 5 + rng() * 8,
-        sy: 3.5 + rng() * 6.5,
-        sz: 5 + rng() * 8,
+        sx: 3.4 + rng() * 5.2,
+        sy: 2.5 + rng() * 4.5,
+        sz: 3.4 + rng() * 5.2,
         ry: rng() * Math.PI,
-      });
-    }
-    const rGeom = track(new THREE.BoxGeometry(1, 1, 1));
-    const rMat = track(new THREE.MeshStandardMaterial({ color: 0x737b84, roughness: 0.92 }));
-    const mesh = new THREE.InstancedMesh(rGeom, rMat, rocks.length);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+        rx: (rng() - 0.5) * 0.35,
+      };
+      const bx = Math.round(x / 100);
+      const bz = Math.round(z / 100);
+      const key = `${bx}_${bz}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(rk);
 
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    rocks.forEach((rk, i) => {
-      dummy.position.set(rk.x, rk.y + rk.sy * 0.28, rk.z);
-      dummy.scale.set(rk.sx, rk.sy, rk.sz);
-      dummy.rotation.set(0, rk.ry, 0);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-      const t = 0.85 + (i % 5) * 0.05;
-      col.setRGB(0.45 * t, 0.48 * t, 0.52 * t);
-      mesh.setColorAt(i, col);
       colliders.push({
         type: 'circle',
         x: rk.x,
         z: rk.z,
-        halfX: rk.sx * 0.45,
-        halfZ: rk.sz * 0.45,
-        radius: Math.max(rk.sx, rk.sz) * 0.48,
+        halfX: rk.sx * 0.65,
+        halfZ: rk.sz * 0.65,
+        radius: Math.max(rk.sx, rk.sz) * 0.72,
         minY: -5,
         maxY: rk.y + rk.sy,
         yaw: 0,
         restitution: 0.25,
       });
+    }
+
+    const rGeom = track(new THREE.DodecahedronGeometry(1, 0));
+    const rMat = track(new THREE.MeshStandardMaterial({ color: 0x6f7882, roughness: 0.9 }));
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    buckets.forEach((list, key) => {
+      const [bxS, bzS] = key.split('_');
+      const mesh = new THREE.InstancedMesh(rGeom, rMat, list.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      list.forEach((rk, i) => {
+        dummy.position.set(rk.x, rk.y + rk.sy * 0.2, rk.z);
+        dummy.scale.set(rk.sx, rk.sy, rk.sz);
+        dummy.rotation.set(rk.rx, rk.ry, 0);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+        const t = 0.82 + (i % 5) * 0.055;
+        col.setRGB(0.45 * t, 0.48 * t, 0.52 * t);
+        mesh.setColorAt(i, col);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      registerStreamable(mesh, Number(bxS) * 100, Number(bzS) * 100, 74);
     });
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-    mesh.computeBoundingSphere();
-    group.add(mesh);
   };
   buildRocks();
 
@@ -1237,6 +1409,27 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     return best;
   };
 
+  const updateStreaming = (focusX: number, focusZ: number, renderRadius: number) => {
+    for (let i = 0; i < streamingCells.length; i++) {
+      const cell = streamingCells[i];
+      const dist = Math.hypot(cell.x - focusX, cell.z - focusZ) - cell.radius;
+      if (cell.visible && dist > renderRadius + 24) {
+        cell.visible = false;
+        cell.obj.visible = false;
+      } else if (!cell.visible && dist < renderRadius) {
+        cell.visible = true;
+        cell.obj.visible = true;
+      }
+    }
+    // Also cull far-away dynamic props cleanly when out of sight
+    for (let i = 0; i < dynamicItems.length; i++) {
+      const item = dynamicItems[i];
+      const d = Math.hypot(item.x - focusX, item.z - focusZ);
+      const showBeacon = Boolean(item.beacon && item.beacon.visible);
+      item.mesh.visible = showBeacon || d < renderRadius + 30;
+    }
+  };
+
   return {
     group,
     ramps,
@@ -1251,6 +1444,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     skyDome,
     sampleGround,
     updateMissionVisuals,
+    updateStreaming,
     resetDynamicProps,
     getNearestMissionCrate,
     getNearestRamp,

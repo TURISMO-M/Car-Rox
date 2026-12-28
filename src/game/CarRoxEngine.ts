@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CarAudioEngine } from './audio';
 import {
   createInitialPhysicsState,
@@ -16,10 +15,12 @@ import {
 import { createProceduralTextures, type ProceduralTextures } from './textures';
 import type {
   CameraMode,
+  DrawDistance,
   DriveInputs,
   LightingPreset,
   MissionId,
   MissionState,
+  RemotePlayerState,
   SurfaceType,
   TelemetrySnapshot,
   TransmissionMode,
@@ -27,6 +28,31 @@ import type {
 } from './types';
 import { buildBlockyVehicle, VEHICLE_SPECS, type BuiltVehicleRig } from './vehicles';
 import { buildCarRoxWorld, type BuiltWorld, type MiniMapRoadRect } from './world';
+
+interface RemoteCarEntry {
+  id: string;
+  name: string;
+  vehicleId: VehicleId;
+  paintHex: string;
+  rig: BuiltVehicleRig;
+  nameSprite: THREE.Sprite;
+  nameTexture: THREE.CanvasTexture;
+  target: RemotePlayerState;
+  curX: number;
+  curY: number;
+  curZ: number;
+  curYaw: number;
+  curPitch: number;
+  curRoll: number;
+  curSteer: number;
+  curSpin: number;
+}
+
+const DRAW_DISTANCE_RADIUS: Record<DrawDistance, { radius: number; fogNear: number; fogFar: number }> = {
+  near: { radius: 155, fogNear: 78, fogFar: 175 },
+  medium: { radius: 220, fogNear: 115, fogFar: 250 },
+  far: { radius: 330, fogNear: 175, fogFar: 380 },
+};
 
 export interface EngineCallbacks {
   onTelemetry: (snap: TelemetrySnapshot) => void;
@@ -158,6 +184,12 @@ export class CarRoxEngine {
   private headlightsOn = false;
   private speedUnit: 'kmh' | 'mph' = 'kmh';
   private lighting: LightingPreset = 'day';
+  private drawDistance: DrawDistance = 'medium';
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private lastStreamX = 9999;
+  private lastStreamZ = 9999;
+  private lastStreamDist: DrawDistance = 'medium';
+  private remoteCars = new Map<string, RemoteCarEntry>();
   private missionState: MissionState = createMissionState('freeroam');
   private currentTarget: { x: number; z: number } | null = null;
   private guideArrow!: THREE.Group;
@@ -182,11 +214,15 @@ export class CarRoxEngine {
   private camCurrentPos = new THREE.Vector3(154, 6, 82);
   private camCurrentLook = new THREE.Vector3(154, 1, 72);
 
-  // Blocky particle pool for tire smoke / dirt dust
+  // Soft realistic moisture / mist / spray billboard particle pool
   private dustPool: PuffParticle[] = [];
-  private dustMesh!: THREE.InstancedMesh;
+  private dustPoints!: THREE.Points;
+  private dustPositions!: Float32Array;
+  private dustColors!: Float32Array;
+  private dustSizes!: Float32Array;
+  private dustAlphas!: Float32Array;
   private dustIdx = 0;
-  private readonly maxDust = 90;
+  private readonly maxDust = 160;
 
   // Skid mark pool
   private skidMesh!: THREE.InstancedMesh;
@@ -242,14 +278,9 @@ export class CarRoxEngine {
     const scene = new THREE.Scene();
     this.scene = scene;
 
-    // Procedural studio environment map for crisp metallic & clearcoat reflections
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
-
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 1400);
+    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 1100);
     this.camera = camera;
     renderer.setSize(width, height);
 
@@ -276,42 +307,77 @@ export class CarRoxEngine {
     scene.add(sun.target);
     this.sunLight = sun;
 
-    // Procedural textures & world
+    // Procedural textures & chunked world
     this.textures = createProceduralTextures(renderer.capabilities.getMaxAnisotropy());
     this.world = buildCarRoxWorld(this.textures);
     scene.add(this.world.group);
 
-    // Blocky tire dust / smoke particle instanced mesh
-    const dustGeom = new THREE.BoxGeometry(1, 1, 1);
-    const dustMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.95,
+    // Soft realistic moisture / mist spray billboard particle system (custom ShaderMaterial for smooth alpha & size)
+    this.dustPositions = new Float32Array(this.maxDust * 3);
+    this.dustColors = new Float32Array(this.maxDust * 3);
+    this.dustSizes = new Float32Array(this.maxDust);
+    this.dustAlphas = new Float32Array(this.maxDust);
+    const dustGeom = new THREE.BufferGeometry();
+    dustGeom.setAttribute('position', new THREE.BufferAttribute(this.dustPositions, 3));
+    dustGeom.setAttribute('aColor', new THREE.BufferAttribute(this.dustColors, 3));
+    dustGeom.setAttribute('aSize', new THREE.BufferAttribute(this.dustSizes, 1));
+    dustGeom.setAttribute('aAlpha', new THREE.BufferAttribute(this.dustAlphas, 1));
+
+    const dustMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.textures.puff },
+        uPixelRatio: { value: renderer.getPixelRatio() },
+      },
+      vertexShader: `
+        attribute vec3 aColor;
+        attribute float aSize;
+        attribute float aAlpha;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vColor = aColor;
+          vAlpha = aAlpha;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_PointSize = aSize * uPixelRatio * (340.0 / max(1.0, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          float alpha = tex.a * vAlpha;
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(vColor * tex.rgb, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.65,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
     });
-    this.dustMesh = new THREE.InstancedMesh(dustGeom, dustMat, this.maxDust);
-    this.dustMesh.frustumCulled = false;
+
+    this.dustPoints = new THREE.Points(dustGeom, dustMat);
+    this.dustPoints.frustumCulled = false;
     for (let i = 0; i < this.maxDust; i++) {
       this.dustPool.push({
         x: 0,
-        y: -50,
+        y: -80,
         z: 0,
         vx: 0,
         vy: 0,
         vz: 0,
         life: 0,
         maxLife: 1,
-        size: 0.25,
-        color: new THREE.Color(0xe5e7eb),
+        size: 0.9,
+        color: new THREE.Color(0xe6eff8),
         active: false,
       });
-      _dummy.position.set(0, -50, 0);
-      _dummy.scale.set(0, 0, 0);
-      _dummy.updateMatrix();
-      this.dustMesh.setMatrixAt(i, _dummy.matrix);
-      this.dustMesh.setColorAt(i, new THREE.Color(0xe5e7eb));
+      this.dustPositions[i * 3 + 1] = -80;
     }
-    scene.add(this.dustMesh);
+    scene.add(this.dustPoints);
 
     // Tire skid mark pool
     const skidGeom = new THREE.PlaneGeometry(0.32, 0.9);
@@ -388,11 +454,273 @@ export class CarRoxEngine {
     this.vehicleId = id;
     this.paintHex = colorHex;
     const spec = VEHICLE_SPECS[id];
-    this.carRig = buildBlockyVehicle(spec, colorHex, this.textures.shadowBlob);
+    this.carRig = buildBlockyVehicle(spec, colorHex, this.textures.shadowBlob, {
+      redGlow: this.textures.redGlow,
+      headlightGlow: this.textures.headlightGlow,
+    });
     this.carRig.setHeadlights(this.headlightsOn);
     this.scene.add(this.carRig.root);
     this.scene.add(this.carRig.shadowPlane);
     this.state.y = this.world.sampleGround(this.state.x, this.state.z, this.state.y).height + spec.suspensionRest + spec.wheelRadius * 0.82;
+  }
+
+  private rebuildSkyEnvironment(preset: LightingPreset) {
+    if (!this.renderer || !this.scene) return;
+    const cfg = LIGHTING_CONFIGS[preset];
+    const envScene = new THREE.Scene();
+
+    // Gradient sky sphere with sun disc & soft horizon reflection band so wet floor mirrors real sky & sun!
+    const domeGeom = new THREE.SphereGeometry(50, 24, 16);
+    const domeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        topColor: { value: new THREE.Color(cfg.skyTop) },
+        horizonColor: { value: new THREE.Color(cfg.skyHorizon) },
+        bottomColor: { value: new THREE.Color(cfg.skyBottom) },
+        sunDir: {
+          value: new THREE.Vector3(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]).normalize(),
+        },
+        sunColor: { value: new THREE.Color(cfg.sunColor) },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 bottomColor;
+        uniform vec3 sunDir;
+        uniform vec3 sunColor;
+        varying vec3 vDir;
+        void main() {
+          float h = vDir.y;
+          vec3 col = h >= 0.0
+            ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.5))
+            : mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.55));
+          float sunDot = max(0.0, dot(vDir, sunDir));
+          col += sunColor * (pow(sunDot, 16.0) * 0.7 + pow(sunDot, 220.0) * 3.8);
+          float cloudBand = smoothstep(0.02, 0.25, h) * (1.0 - smoothstep(0.32, 0.75, h));
+          col += vec3(0.18) * cloudBand * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const dome = new THREE.Mesh(domeGeom, domeMat);
+    envScene.add(dome);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const nextRt = pmrem.fromScene(envScene, 0.025);
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+    }
+    this.envRenderTarget = nextRt;
+    this.scene.environment = nextRt.texture;
+    domeGeom.dispose();
+    domeMat.dispose();
+    pmrem.dispose();
+  }
+
+  public setDrawDistance(dist: DrawDistance) {
+    this.drawDistance = dist;
+    const cfg = LIGHTING_CONFIGS[this.lighting];
+    const dd = DRAW_DISTANCE_RADIUS[dist];
+    this.scene.fog = new THREE.Fog(cfg.fog, dd.fogNear, dd.fogFar);
+    this.world?.updateStreaming(this.state.x, this.state.z, dd.radius);
+    this.lastStreamDist = dist;
+    this.lastStreamX = this.state.x;
+    this.lastStreamZ = this.state.z;
+  }
+
+  private createNameSprite(name: string): { sprite: THREE.Sprite; tex: THREE.CanvasTexture } {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(13, 19, 28, 0.76)';
+    ctx.beginPath();
+    ctx.roundRect(24, 14, 208, 36, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.65)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.font = 'bold 22px system-ui, sans-serif';
+    ctx.fillStyle = '#f8fafc';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(name.slice(0, 14), 128, 32);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(2.8, 0.7, 1);
+    return { sprite, tex };
+  }
+
+  public syncRemoteJoined(player: RemotePlayerState) {
+    if (!this.scene || !this.textures) return;
+    if (this.remoteCars.has(player.id)) {
+      this.syncRemoteState(player);
+      return;
+    }
+    const spec = VEHICLE_SPECS[player.vehicleId] || VEHICLE_SPECS.coupe;
+    const rig = buildBlockyVehicle(
+      spec,
+      player.paintHex,
+      this.textures.shadowBlob,
+      { redGlow: this.textures.redGlow, headlightGlow: this.textures.headlightGlow },
+      true,
+    );
+    const { sprite, tex } = this.createNameSprite(player.name);
+    sprite.position.set(0, 2.25, 0);
+    rig.root.add(sprite);
+    this.scene.add(rig.root);
+    this.scene.add(rig.shadowPlane);
+    this.remoteCars.set(player.id, {
+      id: player.id,
+      name: player.name,
+      vehicleId: player.vehicleId,
+      paintHex: player.paintHex,
+      rig,
+      nameSprite: sprite,
+      nameTexture: tex,
+      target: { ...player },
+      curX: player.x,
+      curY: player.y,
+      curZ: player.z,
+      curYaw: player.yaw,
+      curPitch: player.pitch,
+      curRoll: player.roll,
+      curSteer: player.steerAngle,
+      curSpin: player.wheelSpin,
+    });
+  }
+
+  public syncRemoteState(player: RemotePlayerState) {
+    const entry = this.remoteCars.get(player.id);
+    if (!entry) {
+      this.syncRemoteJoined(player);
+      return;
+    }
+    entry.target = { ...player };
+  }
+
+  public syncRemoteMeta(id: string, name: string, vehicleId: VehicleId, paintHex: string) {
+    const entry = this.remoteCars.get(id);
+    if (!entry) return;
+    if (entry.vehicleId !== vehicleId) {
+      const target = { ...entry.target, name, vehicleId, paintHex };
+      this.removeRemotePlayer(id);
+      this.syncRemoteJoined(target);
+      return;
+    }
+    entry.paintHex = paintHex;
+    entry.rig.setPaint(paintHex);
+    if (entry.name !== name) {
+      entry.name = name;
+      entry.rig.root.remove(entry.nameSprite);
+      (entry.nameSprite.material as THREE.SpriteMaterial).dispose();
+      entry.nameTexture.dispose();
+      const { sprite, tex } = this.createNameSprite(name);
+      sprite.position.set(0, 2.25, 0);
+      entry.nameSprite = sprite;
+      entry.nameTexture = tex;
+      entry.rig.root.add(sprite);
+    }
+  }
+
+  public removeRemotePlayer(id: string) {
+    const entry = this.remoteCars.get(id);
+    if (!entry) return;
+    this.scene.remove(entry.rig.root);
+    this.scene.remove(entry.rig.shadowPlane);
+    (entry.nameSprite.material as THREE.SpriteMaterial).dispose();
+    entry.nameTexture.dispose();
+    entry.rig.dispose();
+    this.remoteCars.delete(id);
+  }
+
+  public clearRemotePlayers() {
+    for (const id of Array.from(this.remoteCars.keys())) {
+      this.removeRemotePlayer(id);
+    }
+  }
+
+  public getLocalLanPose() {
+    const s = this.state;
+    return {
+      x: s.x,
+      y: s.y,
+      z: s.z,
+      yaw: s.yaw,
+      pitch: s.pitch,
+      roll: s.roll,
+      steerAngle: s.steerAngle,
+      speedKmh: s.speedKmh,
+      braking: s.brakeSmooth > 0.1 || this.keys.has('Space') || this.touchInputs.handbrake,
+      reversing: s.gear === -1,
+      headlights: this.headlightsOn,
+      wheelSpin: s.wheels[2].spinAngle,
+    };
+  }
+
+  public getRemoteMiniMapPoints(): { id: string; x: number; z: number; name: string }[] {
+    const list: { id: string; x: number; z: number; name: string }[] = [];
+    this.remoteCars.forEach((entry) => {
+      list.push({ id: entry.id, x: entry.curX, z: entry.curZ, name: entry.name });
+    });
+    return list;
+  }
+
+  private updateRemoteCars(dt: number) {
+    const dd = DRAW_DISTANCE_RADIUS[this.drawDistance].radius + 35;
+    this.remoteCars.forEach((entry) => {
+      const t = entry.target;
+      const k = 1 - Math.exp(-12 * dt);
+      entry.curX += (t.x - entry.curX) * k;
+      entry.curY += (t.y - entry.curY) * k;
+      entry.curZ += (t.z - entry.curZ) * k;
+
+      // Shortest-angle yaw interpolation
+      let dyaw = t.yaw - entry.curYaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      entry.curYaw += dyaw * k;
+      entry.curPitch += (t.pitch - entry.curPitch) * k;
+      entry.curRoll += (t.roll - entry.curRoll) * k;
+      entry.curSteer += (t.steerAngle - entry.curSteer) * k;
+      entry.curSpin += (t.wheelSpin - entry.curSpin) * k;
+
+      const dist = Math.hypot(entry.curX - this.state.x, entry.curZ - this.state.z);
+      const visible = dist < dd;
+      entry.rig.root.visible = visible;
+      entry.rig.shadowPlane.visible = visible;
+      if (!visible) return;
+
+      entry.rig.root.position.set(entry.curX, entry.curY, entry.curZ);
+      entry.rig.root.rotation.set(0, entry.curYaw, 0);
+      entry.rig.bodyGroup.rotation.set(entry.curPitch, 0, entry.curRoll);
+      for (let i = 0; i < 4; i++) {
+        entry.rig.wheelKnuckles[i].rotation.y = i < 2 ? entry.curSteer : 0;
+        entry.rig.wheelSpinners[i].rotation.x = -entry.curSpin;
+      }
+      entry.rig.setHeadlights(t.headlights);
+      entry.rig.setBrakeGlow(t.braking, t.headlights);
+      entry.rig.reverseLightsMat.emissiveIntensity = t.reversing ? 2.2 : 0;
+
+      const g = this.world.sampleGround(entry.curX, entry.curZ, entry.curY);
+      entry.rig.shadowPlane.position.set(entry.curX, g.height + 0.045, entry.curZ);
+      entry.rig.shadowPlane.rotation.y = entry.curYaw;
+    });
   }
 
   public getMiniMapPads(): MiniMapRoadRect[] {
@@ -492,8 +820,9 @@ export class CarRoxEngine {
   public setLighting(preset: LightingPreset) {
     this.lighting = preset;
     const cfg = LIGHTING_CONFIGS[preset];
+    const dd = DRAW_DISTANCE_RADIUS[this.drawDistance];
     this.scene.background = new THREE.Color(cfg.bg);
-    this.scene.fog = new THREE.Fog(cfg.fog, cfg.fogNear, cfg.fogFar);
+    this.scene.fog = new THREE.Fog(cfg.fog, dd.fogNear, dd.fogFar);
 
     const skyMat = this.world.skyDome.material as THREE.ShaderMaterial;
     skyMat.uniforms.topColor.value.set(cfg.skyTop);
@@ -506,6 +835,7 @@ export class CarRoxEngine {
     this.hemiLight.groundColor.setHex(cfg.hemiGround);
     this.hemiLight.intensity = cfg.hemiIntensity;
     this.renderer.toneMappingExposure = cfg.exposure;
+    this.rebuildSkyEnvironment(preset);
     this.setHeadlights(cfg.autoHeadlights);
   }
 
@@ -644,20 +974,21 @@ export class CarRoxEngine {
     const p = this.dustPool[this.dustIdx % this.maxDust];
     this.dustIdx++;
     p.active = true;
-    p.x = x + (Math.random() - 0.5) * 0.28;
-    p.y = y + 0.08;
-    p.z = z + (Math.random() - 0.5) * 0.28;
-    p.vx = (Math.random() - 0.5) * 1.6;
-    p.vy = 0.8 + Math.random() * 1.4 * intensity;
-    p.vz = (Math.random() - 0.5) * 1.6;
-    p.maxLife = 0.45 + Math.random() * 0.35;
+    p.x = x + (Math.random() - 0.5) * 0.34;
+    p.y = y + 0.1;
+    p.z = z + (Math.random() - 0.5) * 0.34;
+    // Slight backward wake + curling upward mist turbulence
+    p.vx = -this.state.vx * 0.1 + (Math.random() - 0.5) * 1.4;
+    p.vy = 0.55 + Math.random() * 1.35 * intensity;
+    p.vz = -this.state.vz * 0.1 + (Math.random() - 0.5) * 1.4;
+    p.maxLife = surface === 'asphalt' || surface === 'ramp' ? 0.62 + Math.random() * 0.45 : 0.72 + Math.random() * 0.48;
     p.life = p.maxLife;
-    p.size = 0.2 + Math.random() * 0.26 * intensity;
+    p.size = 1.05 + Math.random() * 1.1 * Math.max(0.45, intensity);
 
-    if (surface === 'dirt') p.color.setHex(0xb38a5e);
-    else if (surface === 'sand') p.color.setHex(0xd8c38d);
-    else if (surface === 'grass') p.color.setHex(0x6e8c54);
-    else p.color.setHex(0xd9dee5);
+    if (surface === 'dirt') p.color.setHex(0xb48c62);
+    else if (surface === 'sand') p.color.setHex(0xdcc996);
+    else if (surface === 'grass') p.color.setHex(0x889e6f);
+    else p.color.setHex(0xdce8f4); // Cool realistic moist road mist spray!
   }
 
   private spawnSkid(x: number, y: number, z: number, yaw: number) {
@@ -679,28 +1010,37 @@ export class CarRoxEngine {
       p.life -= dt;
       if (p.life <= 0) {
         p.active = false;
-        _dummy.position.set(0, -50, 0);
-        _dummy.scale.set(0, 0, 0);
-        _dummy.updateMatrix();
-        this.dustMesh.setMatrixAt(i, _dummy.matrix);
+        this.dustPositions[i * 3 + 1] = -80;
+        this.dustAlphas[i] = 0;
         continue;
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      p.vy *= 0.94;
-      const ratio = p.life / p.maxLife;
-      const s = p.size * (1.8 - ratio * 0.8);
-      _dummy.position.set(p.x, p.y, p.z);
-      _dummy.rotation.set(p.life * 2, p.life * 1.5, 0);
-      _dummy.scale.set(s, s, s);
-      _dummy.updateMatrix();
-      this.dustMesh.setMatrixAt(i, _dummy.matrix);
-      this.dustMesh.setColorAt(i, p.color);
+      p.vx *= Math.pow(0.28, dt);
+      p.vz *= Math.pow(0.28, dt);
+      p.vy *= Math.pow(0.42, dt);
+
+      const ratio = p.life / p.maxLife; // 1 -> 0
+      const age = 1 - ratio;
+      // Softly bloom outward and fade out smoothly like real tire mist
+      const fadeIn = Math.min(1, age / 0.14);
+      const fadeOut = Math.pow(ratio, 1.35);
+
+      this.dustPositions[i * 3] = p.x;
+      this.dustPositions[i * 3 + 1] = p.y;
+      this.dustPositions[i * 3 + 2] = p.z;
+      this.dustColors[i * 3] = p.color.r;
+      this.dustColors[i * 3 + 1] = p.color.g;
+      this.dustColors[i * 3 + 2] = p.color.b;
+      this.dustSizes[i] = p.size * (0.8 + age * 2.15);
+      this.dustAlphas[i] = fadeIn * fadeOut * 0.42;
     }
     if (dirty) {
-      this.dustMesh.instanceMatrix.needsUpdate = true;
-      if (this.dustMesh.instanceColor) this.dustMesh.instanceColor.needsUpdate = true;
+      this.dustPoints.geometry.attributes.position.needsUpdate = true;
+      this.dustPoints.geometry.attributes.aColor.needsUpdate = true;
+      this.dustPoints.geometry.attributes.aSize.needsUpdate = true;
+      this.dustPoints.geometry.attributes.aAlpha.needsUpdate = true;
     }
   }
 
@@ -726,10 +1066,10 @@ export class CarRoxEngine {
       this.carRig.wheelSpinners[i].rotation.x = -wr.spinAngle;
     }
 
-    // Dynamic brake & reverse light emissive intensity
+    // Vivid glowing red rear tail lights + halo bloom + wet-road red PointLight reflection
     const braking = s.brakeSmooth > 0.1 || this.keys.has('Space') || this.touchInputs.handbrake;
-    this.carRig.brakeLightsMat.emissiveIntensity = braking ? 2.4 : this.headlightsOn ? 0.65 : 0.18;
-    this.carRig.reverseLightsMat.emissiveIntensity = s.gear === -1 ? 2.2 : 0.0;
+    this.carRig.setBrakeGlow(braking, this.headlightsOn);
+    this.carRig.reverseLightsMat.emissiveIntensity = s.gear === -1 ? 2.4 : 0.0;
 
     // Grounded contact shadow directly underneath car
     const g = this.world.sampleGround(s.x, s.z, s.y);
@@ -1074,6 +1414,22 @@ export class CarRoxEngine {
       }
     }
 
+    // Distance-based chunk streaming: keep far terrain/props unrendered until you approach
+    if (
+      Math.hypot(this.state.x - this.lastStreamX, this.state.z - this.lastStreamZ) > 6 ||
+      this.lastStreamDist !== this.drawDistance
+    ) {
+      this.lastStreamX = this.state.x;
+      this.lastStreamZ = this.state.z;
+      this.lastStreamDist = this.drawDistance;
+      this.world.updateStreaming(
+        this.state.x,
+        this.state.z,
+        DRAW_DISTANCE_RADIUS[this.drawDistance].radius,
+      );
+    }
+
+    this.updateRemoteCars(frameDt);
     this.updateDust(frameDt);
     this.syncVehicleVisuals();
     this.updateCamera(frameDt);
@@ -1122,12 +1478,14 @@ export class CarRoxEngine {
       this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestored);
     }
 
+    this.clearRemotePlayers();
     this.audio.dispose();
     this.carRig?.dispose();
     this.world?.dispose();
     this.textures?.dispose();
-    this.dustMesh?.geometry.dispose();
-    (this.dustMesh?.material as THREE.Material | undefined)?.dispose();
+    this.envRenderTarget?.dispose();
+    this.dustPoints?.geometry.dispose();
+    (this.dustPoints?.material as THREE.Material | undefined)?.dispose();
     this.skidMesh?.geometry.dispose();
     (this.skidMesh?.material as THREE.Material | undefined)?.dispose();
     this.guideArrow?.traverse((obj) => {

@@ -425,21 +425,21 @@ export function stepCarPhysics(
       driveForce = rawWheelForce * dir * revCut;
     }
 
-    // Braking force (with optional ABS modulation)
+    // Braking force with smooth ABS modulation on all surfaces to prevent violent lockup & spin
     let brakeForce = 0;
     if (effectiveBrake > 0.02) {
       if (Math.abs(vForward) > 0.4) {
         brakeForce = -Math.sign(vForward) * spec.maxBrakeForce * effectiveBrake;
-        if (effectiveBrake > 0.85 && Math.abs(vForward) > 8 && surfGrip < 0.9) {
-          brakeForce *= 0.82;
+        if (effectiveBrake > 0.8 && Math.abs(vForward) > 6.5) {
+          brakeForce *= surfGrip < 0.9 ? 0.86 : 0.92;
           state.absActive = true;
         }
       }
     }
 
-    // Handbrake locks rear tires
+    // Handbrake slows smoothly with controlled rear pivot (much less slip/spin)
     if (inputs.handbrake && Math.abs(vForward) > 0.35) {
-      brakeForce += -Math.sign(vForward) * spec.handbrakeForce * 0.55;
+      brakeForce += -Math.sign(vForward) * spec.handbrakeForce * 0.46;
     }
 
     // Rolling resistance + engine braking + aero drag
@@ -460,17 +460,23 @@ export function stepCarPhysics(
       longForce = Math.max(-maxTotalGrip * 1.05, Math.min(maxTotalGrip * 1.05, requestedLong));
     }
 
-    // Slip angle & lateral cornering force (bicycle + rear drift dynamics)
-    const rearGripScale = inputs.handbrake ? 0.32 : spec.drivetrain === 'RWD' && effectiveThrottle > 0.7 ? 0.82 : 1.0;
+    // Slip angle & lateral cornering force — kept planted under braking and handbrake
+    const rearGripScale = inputs.handbrake
+      ? 0.64
+      : effectiveBrake > 0.35
+        ? 0.94
+        : spec.drivetrain === 'RWD' && effectiveThrottle > 0.75
+          ? 0.88
+          : 1.0;
     const vAbs = Math.max(2.2, Math.abs(vForward));
     const frontSlip = Math.atan2(vLateral + state.yawRate * halfBase, vAbs) - state.steerAngle * Math.sign(vForward || 1);
     const rearSlip = Math.atan2(vLateral - state.yawRate * halfBase, vAbs);
 
-    const frontCornerStiff = maxTotalGrip * 0.52 * 4.2;
-    const rearCornerStiff = maxTotalGrip * 0.48 * 4.4 * rearGripScale;
+    const frontCornerStiff = maxTotalGrip * 0.52 * 4.5;
+    const rearCornerStiff = maxTotalGrip * 0.48 * 4.7 * rearGripScale;
 
-    let frontLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(frontSlip) * 1.85)) * Math.sign(frontSlip) * (frontCornerStiff * 0.32);
-    let rearLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(rearSlip) * 1.85)) * Math.sign(rearSlip) * (rearCornerStiff * 0.32);
+    let frontLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(frontSlip) * 1.85)) * Math.sign(frontSlip) * (frontCornerStiff * 0.33);
+    let rearLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(rearSlip) * 1.85)) * Math.sign(rearSlip) * (rearCornerStiff * 0.33);
 
     // Clamp low-speed lateral force smoothly to avoid jitter
     const lowSpeedFade = Math.min(1, speedMs / 1.4);
@@ -481,6 +487,15 @@ export function stepCarPhysics(
     if (speedMs > 0.15 && speedMs < 6) {
       const targetYaw = (vForward / spec.wheelBase) * Math.tan(state.steerAngle);
       state.yawRate += (targetYaw - state.yawRate) * Math.min(1, dt * 8);
+    }
+
+    // Straight-line & turn stabilization during braking / handbrake so the rear stays predictable
+    if (effectiveBrake > 0.35 || inputs.handbrake) {
+      const stabilityDamp = inputs.handbrake ? 0.55 : 0.3;
+      state.yawRate *= Math.pow(stabilityDamp, dt);
+      if (effectiveBrake > 0.35 && Math.abs(state.steerAngle) < 0.08) {
+        latForce -= vLateral * spec.mass * 2.4;
+      }
     }
 
     // Slope gravity projection along road normal
@@ -500,21 +515,30 @@ export function stepCarPhysics(
       }
     }
 
-    // Compute normalized tire slip ratio for screech audio & smoke particles
-    const latSlipMag = Math.abs(vLateral) / Math.max(4, speedMs);
-    const handbrakeSlip = inputs.handbrake && speedMs > 4 ? 0.95 : 0;
-    const accelSlip = effectiveThrottle > 0.8 && Math.abs(driveForce) > maxTotalGrip * 0.78 ? 0.65 : 0;
-    maxSlip = Math.min(1.2, Math.max(latSlipMag * 1.45, handbrakeSlip, accelSlip));
+    // Compute normalized tire slip ratio (lowered brake/handbrake spike for calmer, realistic feel)
+    const latSlipMag = Math.abs(vLateral) / Math.max(5.0, speedMs);
+    const handbrakeSlip = inputs.handbrake && speedMs > 6 ? 0.68 : 0;
+    const accelSlip = effectiveThrottle > 0.85 && Math.abs(driveForce) > maxTotalGrip * 0.85 ? 0.58 : 0;
+    maxSlip = Math.min(1.05, Math.max(latSlipMag * 1.15, handbrakeSlip, accelSlip));
 
+    // Emit realistic wet-road mist spray behind fast tires OR denser spray/dust on slip
     for (let i = 0; i < 4; i++) {
-      state.wheels[i].slip = i >= 2 ? maxSlip : maxSlip * 0.55;
-      if (state.wheels[i].grounded && maxSlip > 0.54 && speedMs > 5.5 && cb?.onTireDust) {
+      state.wheels[i].slip = i >= 2 ? maxSlip : maxSlip * 0.45;
+      const wetRoadSpray =
+        i >= 2 &&
+        (state.wheels[i].surface === 'asphalt' || state.wheels[i].surface === 'ramp') &&
+        speedMs > 11.5;
+      const slipMist = maxSlip > 0.46 && speedMs > 6.5;
+      if (state.wheels[i].grounded && (wetRoadSpray || slipMist) && cb?.onTireDust) {
+        const sprayStrength = slipMist
+          ? Math.max(0.45, maxSlip)
+          : Math.min(0.62, (speedMs - 11.0) / 28);
         cb.onTireDust(
           state.wheels[i].worldX,
-          state.wheels[i].contactY + 0.06,
+          state.wheels[i].contactY + 0.08,
           state.wheels[i].worldZ,
           state.wheels[i].surface,
-          maxSlip,
+          sprayStrength,
         );
       }
     }

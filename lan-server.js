@@ -1,0 +1,269 @@
+import os from 'os';
+import { WebSocketServer } from 'ws';
+
+const VALID_VEHICLES = new Set(['coupe', 'offroad', 'pickup']);
+
+function sanitizeRoom(raw) {
+  const cleaned = String(raw || 'MAIN')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 16);
+  return cleaned || 'MAIN';
+}
+
+function sanitizeName(raw) {
+  const cleaned = String(raw || 'Driver')
+    .replace(/[<>&"'`]/g, '')
+    .trim()
+    .slice(0, 18);
+  return cleaned || 'Driver';
+}
+
+function sanitizeVehicle(raw) {
+  return VALID_VEHICLES.has(raw) ? raw : 'coupe';
+}
+
+function sanitizeHex(raw) {
+  const s = String(raw || '#e13b2f');
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s : '#e13b2f';
+}
+
+function safeNum(v, fallback = 0, limit = 2000) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(-limit, Math.min(limit, n));
+}
+
+export function getLocalLanAddresses() {
+  const nets = os.networkInterfaces();
+  const ips = [];
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) {
+        ips.push(net.address);
+      }
+    }
+  }
+  return ips;
+}
+
+export function attachLanServer(httpServer, options = {}) {
+  const path = options.path || '/ws';
+  const rooms = new Map(); // roomId -> Map<clientId, clientRecord>
+  let nextId = 1;
+
+  const wss = new WebSocketServer({ server: httpServer, path });
+
+  const getRoom = (roomId) => {
+    let room = rooms.get(roomId);
+    if (!room) {
+      room = new Map();
+      rooms.set(roomId, room);
+    }
+    return room;
+  };
+
+  const broadcastToRoom = (roomId, payload, excludeId = null) => {
+    const room = rooms.get(roomId);
+    if (!room) return;
+    const msg = JSON.stringify(payload);
+    for (const [id, client] of room.entries()) {
+      if (id === excludeId) continue;
+      if (client.ws.readyState === 1) {
+        client.ws.send(msg);
+      }
+    }
+  };
+
+  const removeClient = (client) => {
+    if (!client.room) return;
+    const room = rooms.get(client.room);
+    if (!room) return;
+    room.delete(client.id);
+    broadcastToRoom(client.room, { type: 'player:left', id: client.id });
+    if (room.size === 0) {
+      rooms.delete(client.room);
+    }
+    client.room = null;
+  };
+
+  const getRoomSummaries = () => {
+    const list = [];
+    for (const [roomId, room] of rooms.entries()) {
+      list.push({ room: roomId, count: room.size });
+    }
+    return list;
+  };
+
+  wss.on('connection', (ws) => {
+    const client = {
+      id: `p${nextId++}_${Math.random().toString(36).slice(2, 6)}`,
+      ws,
+      room: null,
+      alive: true,
+      state: {
+        id: '',
+        name: 'Driver',
+        room: 'MAIN',
+        vehicleId: 'coupe',
+        paintHex: '#e13b2f',
+        x: 154,
+        y: 0.7,
+        z: 72,
+        yaw: 0,
+        pitch: 0,
+        roll: 0,
+        steerAngle: 0,
+        speedKmh: 0,
+        braking: false,
+        reversing: false,
+        headlights: false,
+        wheelSpin: 0,
+        ts: Date.now(),
+      },
+    };
+    client.state.id = client.id;
+
+    ws.on('pong', () => {
+      client.alive = true;
+    });
+
+    ws.on('message', (raw) => {
+      let msg;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg.type !== 'string') return;
+
+      if (msg.type === 'join') {
+        if (client.room) {
+          removeClient(client);
+        }
+        const roomId = sanitizeRoom(msg.room);
+        client.room = roomId;
+        client.state.room = roomId;
+        client.state.name = sanitizeName(msg.name);
+        client.state.vehicleId = sanitizeVehicle(msg.vehicleId);
+        client.state.paintHex = sanitizeHex(msg.paintHex);
+        client.state.x = safeNum(msg.x, 154);
+        client.state.y = safeNum(msg.y, 0.7);
+        client.state.z = safeNum(msg.z, 72);
+        client.state.yaw = safeNum(msg.yaw, 0, 20);
+        client.state.ts = Date.now();
+
+        const room = getRoom(roomId);
+        room.set(client.id, client);
+
+        const existingPlayers = [];
+        for (const [id, peer] of room.entries()) {
+          if (id === client.id) continue;
+          existingPlayers.push({ ...peer.state });
+        }
+
+        if (ws.readyState === 1) {
+          ws.send(
+            JSON.stringify({
+              type: 'welcome',
+              id: client.id,
+              room: roomId,
+              players: existingPlayers,
+            }),
+          );
+        }
+
+        broadcastToRoom(
+          roomId,
+          { type: 'player:joined', player: { ...client.state } },
+          client.id,
+        );
+        return;
+      }
+
+      if (!client.room) return;
+
+      if (msg.type === 'state') {
+        client.state.x = safeNum(msg.x, client.state.x);
+        client.state.y = safeNum(msg.y, client.state.y, 200);
+        client.state.z = safeNum(msg.z, client.state.z);
+        client.state.yaw = safeNum(msg.yaw, client.state.yaw, 100);
+        client.state.pitch = safeNum(msg.pitch, 0, 2);
+        client.state.roll = safeNum(msg.roll, 0, 2);
+        client.state.steerAngle = safeNum(msg.steerAngle, 0, 1.5);
+        client.state.speedKmh = safeNum(msg.speedKmh, 0, 400);
+        client.state.braking = Boolean(msg.braking);
+        client.state.reversing = Boolean(msg.reversing);
+        client.state.headlights = Boolean(msg.headlights);
+        client.state.wheelSpin = safeNum(msg.wheelSpin, 0, 1000000);
+        client.state.ts = Date.now();
+
+        broadcastToRoom(
+          client.room,
+          { type: 'player:state', player: client.state },
+          client.id,
+        );
+        return;
+      }
+
+      if (msg.type === 'meta') {
+        if (msg.name !== undefined) client.state.name = sanitizeName(msg.name);
+        if (msg.vehicleId !== undefined) client.state.vehicleId = sanitizeVehicle(msg.vehicleId);
+        if (msg.paintHex !== undefined) client.state.paintHex = sanitizeHex(msg.paintHex);
+        broadcastToRoom(
+          client.room,
+          {
+            type: 'player:meta',
+            id: client.id,
+            name: client.state.name,
+            vehicleId: client.state.vehicleId,
+            paintHex: client.state.paintHex,
+          },
+          client.id,
+        );
+        return;
+      }
+
+      if (msg.type === 'leave') {
+        removeClient(client);
+      }
+    });
+
+    ws.on('close', () => {
+      removeClient(client);
+    });
+
+    ws.on('error', () => {
+      removeClient(client);
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const room of rooms.values()) {
+      for (const client of room.values()) {
+        if (!client.alive) {
+          client.ws.terminate();
+          removeClient(client);
+          continue;
+        }
+        client.alive = false;
+        if (client.ws.readyState === 1) {
+          client.ws.ping();
+        }
+      }
+    }
+  }, 25000);
+
+  wss.on('close', () => {
+    clearInterval(heartbeat);
+  });
+
+  return {
+    wss,
+    getRoomSummaries,
+    close: () => {
+      clearInterval(heartbeat);
+      wss.close();
+    },
+  };
+}

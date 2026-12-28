@@ -1,6 +1,13 @@
 import type { CheckpointDef, MissionId } from '../game/types';
 import type { MiniMapRoadRect } from '../game/world';
 
+export interface MiniMapRemotePoint {
+  id: string;
+  x: number;
+  z: number;
+  name: string;
+}
+
 interface MiniMapProps {
   roadPolyline: { x: number; z: number }[];
   pads: MiniMapRoadRect[];
@@ -8,6 +15,7 @@ interface MiniMapProps {
   activeCheckpoint: number;
   missionId: MissionId;
   targetPos: { x: number; z: number } | null;
+  remotePlayers?: MiniMapRemotePoint[];
   carX: number;
   carZ: number;
   carYaw: number;
@@ -21,6 +29,7 @@ export function MiniMap({
   activeCheckpoint,
   missionId,
   targetPos,
+  remotePlayers = [],
   carX,
   carZ,
   carYaw,
@@ -46,10 +55,8 @@ export function MiniMap({
       aria-label="Island map"
     >
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
-        {/* Ocean backdrop */}
         <rect width={size} height={size} fill="#14324c" />
 
-        {/* Big island landmass */}
         <ellipse
           cx={size * 0.5}
           cy={size * 0.5}
@@ -58,7 +65,6 @@ export function MiniMap({
           fill="#2f522c"
         />
 
-        {/* Stunt plaza, dirt valley & ramp pads */}
         {pads.map((r, i) => (
           <rect
             key={i}
@@ -71,7 +77,6 @@ export function MiniMap({
           />
         ))}
 
-        {/* Closed grand circuit road ribbon */}
         {roadPolyline.length > 2 && (
           <polygon
             points={polylinePoints}
@@ -82,7 +87,6 @@ export function MiniMap({
           />
         )}
 
-        {/* Checkpoint dots */}
         {showCheckpoints &&
           checkpoints.map((cp, i) => {
             const isNext = i === activeCheckpoint;
@@ -97,7 +101,6 @@ export function MiniMap({
             );
           })}
 
-        {/* Guide line & marker for active mission target */}
         {targetPos && missionId !== 'freeroam' && (
           <>
             <line
@@ -120,7 +123,20 @@ export function MiniMap({
           </>
         )}
 
-        {/* Car arrow */}
+        {/* Connected LAN friends */}
+        {remotePlayers.map((rp) => (
+          <circle
+            key={rp.id}
+            cx={toX(rp.x)}
+            cy={toY(rp.z)}
+            r={2.7}
+            fill="#10b981"
+            stroke="#0d131c"
+            strokeWidth="0.8"
+          />
+        ))}
+
+        {/* Local player car */}
         <g transform={`translate(${toX(carX)}, ${toY(carZ)}) rotate(${carDeg})`}>
           <polygon
             points="0,-4.4 3.1,3.3 0,1.5 -3.1,3.3"
