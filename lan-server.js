@@ -75,14 +75,27 @@ export function attachLanServer(httpServer, options = {}) {
     }
   };
 
+  const roomHosts = new Map(); // roomId -> clientId
+
   const removeClient = (client) => {
     if (!client.room) return;
-    const room = rooms.get(client.room);
+    const roomId = client.room;
+    const room = rooms.get(roomId);
     if (!room) return;
     room.delete(client.id);
-    broadcastToRoom(client.room, { type: 'player:left', id: client.id });
+    if (roomHosts.get(roomId) === client.id) {
+      const next = room.keys().next().value || null;
+      if (next) roomHosts.set(roomId, next);
+      else roomHosts.delete(roomId);
+    }
+    broadcastToRoom(roomId, {
+      type: 'player:left',
+      id: client.id,
+      hostId: roomHosts.get(roomId) || null,
+    });
     if (room.size === 0) {
-      rooms.delete(client.room);
+      rooms.delete(roomId);
+      roomHosts.delete(roomId);
     }
     client.room = null;
   };
@@ -90,7 +103,13 @@ export function attachLanServer(httpServer, options = {}) {
   const getRoomSummaries = () => {
     const list = [];
     for (const [roomId, room] of rooms.entries()) {
-      list.push({ room: roomId, count: room.size });
+      const hostId = roomHosts.get(roomId);
+      const host = hostId ? room.get(hostId) : null;
+      list.push({
+        room: roomId,
+        count: room.size,
+        hostName: host?.state?.name || 'Host',
+      });
     }
     return list;
   };
@@ -137,11 +156,27 @@ export function attachLanServer(httpServer, options = {}) {
       }
       if (!msg || typeof msg.type !== 'string') return;
 
-      if (msg.type === 'join') {
+      if (msg.type === 'host' || msg.type === 'join') {
         if (client.room) {
           removeClient(client);
         }
+        const isHosting = msg.type === 'host';
         const roomId = sanitizeRoom(msg.room);
+        const existingRoom = rooms.get(roomId);
+
+        if (!isHosting && msg.strict === true && (!existingRoom || existingRoom.size === 0)) {
+          if (ws.readyState === 1) {
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'ROOM_NOT_FOUND',
+                message: `Room ${roomId} not found. Tap Host Room first.`,
+              }),
+            );
+          }
+          return;
+        }
+
         client.room = roomId;
         client.state.room = roomId;
         client.state.name = sanitizeName(msg.name);
@@ -154,12 +189,16 @@ export function attachLanServer(httpServer, options = {}) {
         client.state.ts = Date.now();
 
         const room = getRoom(roomId);
+        if (isHosting || !roomHosts.has(roomId)) {
+          roomHosts.set(roomId, client.id);
+        }
         room.set(client.id, client);
 
+        const hostId = roomHosts.get(roomId) || client.id;
         const existingPlayers = [];
         for (const [id, peer] of room.entries()) {
           if (id === client.id) continue;
-          existingPlayers.push({ ...peer.state });
+          existingPlayers.push({ ...peer.state, isHost: id === hostId });
         }
 
         if (ws.readyState === 1) {
@@ -168,6 +207,8 @@ export function attachLanServer(httpServer, options = {}) {
               type: 'welcome',
               id: client.id,
               room: roomId,
+              role: client.id === hostId ? 'host' : 'guest',
+              hostId,
               players: existingPlayers,
             }),
           );
@@ -175,7 +216,10 @@ export function attachLanServer(httpServer, options = {}) {
 
         broadcastToRoom(
           roomId,
-          { type: 'player:joined', player: { ...client.state } },
+          {
+            type: 'player:joined',
+            player: { ...client.state, isHost: client.id === hostId },
+          },
           client.id,
         );
         return;

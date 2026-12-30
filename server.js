@@ -17,6 +17,7 @@ const lan = attachLanServer(server, { path: '/ws' });
 
 app.get('/api/lan-info', (_req, res) => {
   const ips = getLocalLanAddresses();
+  res.setHeader('Access-Control-Allow-Origin', '*');
   res.json({
     port: PORT,
     ips,

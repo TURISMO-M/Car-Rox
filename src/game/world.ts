@@ -6,6 +6,7 @@ import type {
   GroundSample,
   MissionId,
   RampDef,
+  ReflectionQuality,
   StaticCollider,
 } from './types';
 import type { ProceduralTextures } from './textures';
@@ -67,6 +68,7 @@ export interface BuiltWorld {
     elapsed: number,
   ) => void;
   updateStreaming: (focusX: number, focusZ: number, renderRadius: number) => void;
+  setReflectionQuality: (quality: ReflectionQuality) => void;
   resetDynamicProps: () => void;
   getNearestMissionCrate: (x: number, z: number) => { x: number; z: number } | null;
   getNearestRamp: (x: number, z: number) => { x: number; z: number };
@@ -86,7 +88,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-const ROAD_HALF_WIDTH = 9.0;
+const ROAD_HALF_WIDTH = 13.5;
 const ROAD_SAMPLE_COUNT = 220;
 const PLAZA_CENTER_X = 32;
 const PLAZA_CENTER_Z = 10;
@@ -257,8 +259,8 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     }
 
     // Connector road cross-stripes between plaza, dirt basin, and Grand Straight
-    const onMainConnector = Math.abs(z - 10) < 9.5 && x >= -182 && x <= 156;
-    const onNorthConnector = Math.abs(x - 32) < 9 && z >= -196 && z <= 198;
+    const onMainConnector = Math.abs(z - 10) < 12.8 && x >= -184 && x <= 158;
+    const onNorthConnector = Math.abs(x - 32) < 12 && z >= -196 && z <= 198;
     if (onMainConnector || onNorthConnector) {
       const flatH = onNorthConnector ? 0.0 : 0.05;
       if (onMainConnector) {
@@ -269,10 +271,10 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
 
     // Blend smoothly onto the Grand Circuit roadbed
     const road = nearestRoadInfo(x, z);
-    if (road.dist < 28) {
-      const blend = 1 - smoothstep(ROAD_HALF_WIDTH + 2.5, 28, road.dist);
+    if (road.dist < 34) {
+      const blend = 1 - smoothstep(ROAD_HALF_WIDTH + 3.0, 34, road.dist);
       h = h * (1 - blend) + road.y * blend;
-      if (road.dist <= ROAD_HALF_WIDTH + 0.4) {
+      if (road.dist <= ROAD_HALF_WIDTH + 0.5) {
         h = road.y + 0.04;
         surface = 'asphalt';
       }
@@ -318,7 +320,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       x: s.x,
       z: s.z,
       y: s.y,
-      radius: 14,
+      radius: 17.5,
       yaw: Math.atan2(s.tx, s.tz),
     });
   }
@@ -337,14 +339,14 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     x,
     z,
     y: sampleBaseTerrain(x, z).height,
-    radius: 14.5,
+    radius: 18,
     yaw,
   }));
 
   const miniMapPads: MiniMapRoadRect[] = [
     { x: PLAZA_CENTER_X, z: PLAZA_CENTER_Z, w: PLAZA_RADIUS_X * 1.75, h: PLAZA_RADIUS_Z * 1.75, kind: 'asphalt' },
     { x: DIRT_CENTER_X, z: DIRT_CENTER_Z, w: DIRT_RADIUS_X * 1.7, h: DIRT_RADIUS_Z * 1.7, kind: 'dirt' },
-    { x: -13, z: 10, w: 330, h: 16, kind: 'asphalt' },
+    { x: -13, z: 10, w: 334, h: 24, kind: 'asphalt' },
     ...ramps.map((r) => ({
       x: r.x,
       z: r.z,
@@ -678,11 +680,17 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       cL.rotation.y = yaw;
       cL.receiveShadow = true;
       bg.add(cL);
+
+      const cR = new THREE.Mesh(curbG, mat);
+      cR.position.set(s.x + s.nx * (ROAD_HALF_WIDTH + 0.45), s.y + 0.08, s.z + s.nz * (ROAD_HALF_WIDTH + 0.45));
+      cR.rotation.y = yaw;
+      cR.receiveShadow = true;
+      bg.add(cR);
     }
   };
   buildRoadRibbon();
 
-  // Flat Stunt Plaza mirror-wet asphalt apron + West Dirt Rally pad + cross-island connector road
+  // Flat Stunt Plaza mirror-wet asphalt apron + West Dirt Rally pad + wide cross-island connector road
   const addFlatPad = (x: number, z: number, w: number, l: number, mat: THREE.Material, y: number) => {
     const g = track(new THREE.PlaneGeometry(w, l));
     g.rotateX(-Math.PI / 2);
@@ -693,53 +701,53 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
   };
   addFlatPad(PLAZA_CENTER_X, PLAZA_CENTER_Z, PLAZA_RADIUS_X * 1.8, PLAZA_RADIUS_Z * 1.8, asphaltPadMat, 0.04);
   addFlatPad(DIRT_CENTER_X, DIRT_CENTER_Z, DIRT_RADIUS_X * 1.75, DIRT_RADIUS_Z * 1.75, dirtMat, 0.19);
-  addFlatPad(-12, 10, 336, 17, asphaltPadMat, 0.09);
+  addFlatPad(-12, 10, 340, 24.5, asphaltPadMat, 0.09);
 
-  // Start / Finish checkerboard & Grand Gantry arch on East Grand Straight (154, 52)
+  // Start / Finish checkerboard & Grand Gantry arch spanning the full 27m road on East Grand Straight (154, 52)
   const startLines = new THREE.Group();
   const sqGeom = track(new THREE.PlaneGeometry(1.8, 1.8));
   sqGeom.rotateX(-Math.PI / 2);
   for (let row = 0; row < 2; row++) {
-    for (let col = 0; col < 10; col++) {
+    for (let col = 0; col < 15; col++) {
       if ((row + col) % 2 === 0) {
         const sq = new THREE.Mesh(sqGeom, lineWhiteMat);
-        sq.position.set(154 - 9 + 0.9 + col * 1.8, 0.11, 52 + (row - 0.5) * 1.8);
+        sq.position.set(154 - 13.5 + 0.9 + col * 1.8, 0.11, 52 + (row - 0.5) * 1.8);
         startLines.add(sq);
       }
     }
   }
-  registerStreamable(startLines, 154, 52, 14);
+  registerStreamable(startLines, 154, 52, 20);
   const buildGantry = () => {
     const gantry = new THREE.Group();
     gantry.position.set(154, 0, 52);
-    const pillarG = track(new THREE.BoxGeometry(1.6, 8.6, 1.6));
+    const pillarG = track(new THREE.BoxGeometry(1.6, 8.8, 1.6));
     for (const s of [-1, 1]) {
       const p = new THREE.Mesh(pillarG, darkMetalMat);
-      p.position.set(s * 10.6, 4.3, 0);
+      p.position.set(s * 15.2, 4.4, 0);
       p.castShadow = true;
       p.receiveShadow = true;
       gantry.add(p);
       colliders.push({
         type: 'box',
-        x: 154 + s * 10.6,
+        x: 154 + s * 15.2,
         z: 52,
         halfX: 0.85,
         halfZ: 0.85,
         radius: 1.1,
         minY: 0,
-        maxY: 8.6,
+        maxY: 8.8,
         yaw: 0,
         restitution: 0.35,
       });
     }
-    const bar = new THREE.Mesh(track(new THREE.BoxGeometry(23, 1.7, 1.8)), amberMat);
-    bar.position.set(0, 8.1, 0);
+    const bar = new THREE.Mesh(track(new THREE.BoxGeometry(32.4, 1.7, 1.8)), amberMat);
+    bar.position.set(0, 8.3, 0);
     bar.castShadow = true;
     gantry.add(bar);
-    const stripe = new THREE.Mesh(track(new THREE.BoxGeometry(18, 0.65, 1.92)), darkMetalMat);
-    stripe.position.set(0, 8.1, 0);
+    const stripe = new THREE.Mesh(track(new THREE.BoxGeometry(26, 0.65, 1.92)), darkMetalMat);
+    stripe.position.set(0, 8.3, 0);
     gantry.add(stripe);
-    registerStreamable(gantry, 154, 52, 16);
+    registerStreamable(gantry, 154, 52, 22);
   };
   buildGantry();
 
@@ -804,7 +812,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
 
   // Detailed Pit garage complex beside start straight (overhang, columns, illuminated bays, roof units)
   const buildPitGarage = () => {
-    const gx = 180;
+    const gx = 186;
     const gz = 54;
     const baseY = sampleBaseTerrain(gx, gz).height;
     const garage = new THREE.Group();
@@ -953,11 +961,11 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       const x = Math.cos(angle) * rad * 1.02;
       const z = Math.sin(angle) * rad * 1.04;
 
-      if (nearestRoadInfo(x, z).dist < 16.5) continue;
+      if (nearestRoadInfo(x, z).dist < 21.0) continue;
       if (Math.hypot((x - PLAZA_CENTER_X) / (PLAZA_RADIUS_X + 10), (z - PLAZA_CENTER_Z) / (PLAZA_RADIUS_Z + 10)) < 1.08) continue;
       if (Math.hypot((x - DIRT_CENTER_X) / (DIRT_RADIUS_X + 10), (z - DIRT_CENTER_Z) / (DIRT_RADIUS_Z + 10)) < 1.08) continue;
-      if (Math.abs(z - 10) < 16 && x > -182 && x < 162) continue;
-      if (Math.hypot(x - 180, z - 54) < 28) continue;
+      if (Math.abs(z - 10) < 20 && x > -186 && x < 166) continue;
+      if (Math.hypot(x - 186, z - 54) < 30) continue;
       if (Math.hypot(x - 196, z + 196) < 20) continue;
 
       const ty = sampleBaseTerrain(x, z).height;
@@ -1430,6 +1438,43 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     }
   };
 
+  const setReflectionQuality = (quality: ReflectionQuality) => {
+    if (quality === 'off') {
+      asphaltRoadMat.metalness = 0.08;
+      asphaltRoadMat.roughness = 0.72;
+      asphaltRoadMat.clearcoat = 0;
+      asphaltRoadMat.envMapIntensity = 0.28;
+      asphaltPadMat.metalness = 0.08;
+      asphaltPadMat.roughness = 0.7;
+      asphaltPadMat.clearcoat = 0;
+      asphaltPadMat.envMapIntensity = 0.28;
+    } else if (quality === 'medium') {
+      asphaltRoadMat.metalness = 0.28;
+      asphaltRoadMat.roughness = 0.48;
+      asphaltRoadMat.clearcoat = 0.65;
+      asphaltRoadMat.clearcoatRoughness = 0.16;
+      asphaltRoadMat.envMapIntensity = 1.25;
+      asphaltPadMat.metalness = 0.3;
+      asphaltPadMat.roughness = 0.45;
+      asphaltPadMat.clearcoat = 0.65;
+      asphaltPadMat.clearcoatRoughness = 0.15;
+      asphaltPadMat.envMapIntensity = 1.3;
+    } else {
+      asphaltRoadMat.metalness = 0.42;
+      asphaltRoadMat.roughness = 0.36;
+      asphaltRoadMat.clearcoat = 1.0;
+      asphaltRoadMat.clearcoatRoughness = 0.07;
+      asphaltRoadMat.envMapIntensity = 2.1;
+      asphaltPadMat.metalness = 0.46;
+      asphaltPadMat.roughness = 0.32;
+      asphaltPadMat.clearcoat = 1.0;
+      asphaltPadMat.clearcoatRoughness = 0.06;
+      asphaltPadMat.envMapIntensity = 2.25;
+    }
+    asphaltRoadMat.needsUpdate = true;
+    asphaltPadMat.needsUpdate = true;
+  };
+
   return {
     group,
     ramps,
@@ -1445,6 +1490,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     sampleGround,
     updateMissionVisuals,
     updateStreaming,
+    setReflectionQuality,
     resetDynamicProps,
     getNearestMissionCrate,
     getNearestRamp,

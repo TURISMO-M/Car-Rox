@@ -11,6 +11,7 @@ function carRoxLanDevPlugin() {
       const lan = attachLanServer(server.httpServer, { path: '/ws' });
       server.middlewares.use('/api/lan-info', (_req, res) => {
         const ips = getLocalLanAddresses();
+        res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Content-Type', 'application/json');
         res.end(
           JSON.stringify({

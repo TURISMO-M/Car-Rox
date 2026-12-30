@@ -13,18 +13,20 @@ import {
   saveMissionBestTime,
 } from './missions';
 import { createProceduralTextures, type ProceduralTextures } from './textures';
-import type {
-  CameraMode,
-  DrawDistance,
-  DriveInputs,
-  LightingPreset,
-  MissionId,
-  MissionState,
-  RemotePlayerState,
-  SurfaceType,
-  TelemetrySnapshot,
-  TransmissionMode,
-  VehicleId,
+import {
+  GRAPHICS_PRESETS,
+  type CameraMode,
+  type DrawDistance,
+  type DriveInputs,
+  type GraphicsSettings,
+  type LightingPreset,
+  type MissionId,
+  type MissionState,
+  type RemotePlayerState,
+  type SurfaceType,
+  type TelemetrySnapshot,
+  type TransmissionMode,
+  type VehicleId,
 } from './types';
 import { buildBlockyVehicle, VEHICLE_SPECS, type BuiltVehicleRig } from './vehicles';
 import { buildCarRoxWorld, type BuiltWorld, type MiniMapRoadRect } from './world';
@@ -185,6 +187,7 @@ export class CarRoxEngine {
   private speedUnit: 'kmh' | 'mph' = 'kmh';
   private lighting: LightingPreset = 'day';
   private drawDistance: DrawDistance = 'medium';
+  private graphics: GraphicsSettings = { ...GRAPHICS_PRESETS.high };
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private lastStreamX = 9999;
   private lastStreamZ = 9999;
@@ -526,6 +529,7 @@ export class CarRoxEngine {
 
   public setDrawDistance(dist: DrawDistance) {
     this.drawDistance = dist;
+    this.graphics = { ...this.graphics, renderDistance: dist };
     const cfg = LIGHTING_CONFIGS[this.lighting];
     const dd = DRAW_DISTANCE_RADIUS[dist];
     this.scene.fog = new THREE.Fog(cfg.fog, dd.fogNear, dd.fogFar);
@@ -533,6 +537,76 @@ export class CarRoxEngine {
     this.lastStreamDist = dist;
     this.lastStreamX = this.state.x;
     this.lastStreamZ = this.state.z;
+  }
+
+  private getTargetPixelRatio(quality: GraphicsSettings['resolution']): number {
+    if (this.isSoftwareGl) return 1;
+    const dpr = window.devicePixelRatio || 1;
+    if (quality === 'eco') return 0.75;
+    if (quality === 'standard') return Math.min(dpr, 1.25);
+    return Math.min(dpr, 2);
+  }
+
+  public setGraphicsSettings(next: GraphicsSettings) {
+    const prev = this.graphics;
+    this.graphics = { ...next };
+
+    // 1. Render distance & chunk streaming
+    this.setDrawDistance(next.renderDistance);
+
+    // 2. Shadows
+    if (this.renderer && this.sunLight) {
+      if (next.shadows === 'off' || this.isSoftwareGl) {
+        this.renderer.shadowMap.enabled = false;
+        this.sunLight.castShadow = false;
+      } else {
+        const size = next.shadows === 'high' ? 2048 : 1024;
+        this.renderer.shadowMap.enabled = true;
+        this.sunLight.castShadow = true;
+        if (this.sunLight.shadow.mapSize.width !== size) {
+          this.sunLight.shadow.mapSize.width = size;
+          this.sunLight.shadow.mapSize.height = size;
+          this.sunLight.shadow.map?.dispose();
+          this.sunLight.shadow.map = null;
+        }
+      }
+      if (prev.shadows !== next.shadows) {
+        this.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh && obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) m.needsUpdate = true;
+          }
+        });
+      }
+    }
+
+    // 3. Reflections on wet asphalt & environment intensity
+    this.world?.setReflectionQuality(next.reflections);
+    if (this.scene) {
+      const envInt = next.reflections === 'off' ? 0.25 : next.reflections === 'medium' ? 0.72 : 1.0;
+      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envInt;
+    }
+
+    // 4. Moisture / mist particles
+    if (this.dustPoints) {
+      this.dustPoints.visible = next.particles !== 'off';
+    }
+
+    // 5. Resolution scaling
+    if (this.renderer) {
+      const pr = this.getTargetPixelRatio(next.resolution);
+      this.renderer.setPixelRatio(pr);
+      const dustMat = this.dustPoints?.material as THREE.ShaderMaterial | undefined;
+      if (dustMat?.uniforms?.uPixelRatio) {
+        dustMat.uniforms.uPixelRatio.value = pr;
+      }
+    }
+
+    // 6. Brightness / Exposure
+    if (this.renderer) {
+      const cfg = LIGHTING_CONFIGS[this.lighting];
+      this.renderer.toneMappingExposure = cfg.exposure * Math.max(0.75, Math.min(1.3, next.brightness));
+    }
   }
 
   private createNameSprite(name: string): { sprite: THREE.Sprite; tex: THREE.CanvasTexture } {
@@ -834,7 +908,7 @@ export class CarRoxEngine {
     this.hemiLight.color.setHex(cfg.hemiSky);
     this.hemiLight.groundColor.setHex(cfg.hemiGround);
     this.hemiLight.intensity = cfg.hemiIntensity;
-    this.renderer.toneMappingExposure = cfg.exposure;
+    this.renderer.toneMappingExposure = cfg.exposure * this.graphics.brightness;
     this.rebuildSkyEnvironment(preset);
     this.setHeadlights(cfg.autoHeadlights);
   }
@@ -886,7 +960,7 @@ export class CarRoxEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.getTargetPixelRatio(this.graphics.resolution));
   };
 
   private handleKeyDown = (e: KeyboardEvent) => {
@@ -971,6 +1045,8 @@ export class CarRoxEngine {
   }
 
   private spawnDust(x: number, y: number, z: number, surface: SurfaceType, intensity: number) {
+    if (this.graphics.particles === 'off') return;
+    if (this.graphics.particles === 'low' && Math.random() > 0.36) return;
     const p = this.dustPool[this.dustIdx % this.maxDust];
     this.dustIdx++;
     p.active = true;
@@ -1105,12 +1181,12 @@ export class CarRoxEngine {
       const oy = s.y + Math.sin(pitch) * dist + 0.9;
       const oz = s.z + Math.cos(this.orbitYaw) * Math.cos(pitch) * dist;
       _vec3A.set(ox, oy, oz);
-      // Offset look target slightly to camera-left on the Home Menu so the car sits cleanly in the right spotlight
+      // Offset look target slightly to camera-left on the Home Menu so the car sits cleanly in the right viewport beside the slanted panel
       if (!this.running) {
         const camRightX = Math.cos(this.orbitYaw);
         const camRightZ = -Math.sin(this.orbitYaw);
-        const isWide = this.camera.aspect >= 1.2;
-        const shift = isWide ? -1.85 : 0;
+        const isWide = this.camera.aspect >= 1.15;
+        const shift = isWide ? -2.35 : 0;
         _vec3B.set(s.x + camRightX * shift, s.y + 0.85, s.z + camRightZ * shift);
       } else {
         _vec3B.set(s.x, s.y + 0.9, s.z);

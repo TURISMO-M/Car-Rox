@@ -82,7 +82,7 @@ export function MiniMap({
             points={polylinePoints}
             fill="none"
             stroke="#363f4e"
-            strokeWidth={Math.max(2.4, 18 * scale)}
+            strokeWidth={Math.max(3.6, 27 * scale)}
             strokeLinejoin="round"
           />
         )}

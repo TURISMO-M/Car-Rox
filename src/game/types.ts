@@ -12,6 +12,54 @@ export type LightingPreset = 'day' | 'golden' | 'dusk';
 
 export type DrawDistance = 'near' | 'medium' | 'far';
 
+export type GraphicsQuality = 'low' | 'medium' | 'high' | 'custom';
+export type ShadowQuality = 'off' | 'low' | 'high';
+export type ReflectionQuality = 'off' | 'medium' | 'high';
+export type ParticleQuality = 'off' | 'low' | 'high';
+export type ResolutionQuality = 'eco' | 'standard' | 'sharp';
+
+export interface GraphicsSettings {
+  preset: GraphicsQuality;
+  renderDistance: DrawDistance;
+  shadows: ShadowQuality;
+  reflections: ReflectionQuality;
+  particles: ParticleQuality;
+  resolution: ResolutionQuality;
+  brightness: number; // 0.8 to 1.25
+}
+
+export const GRAPHICS_PRESETS: Record<'low' | 'medium' | 'high', GraphicsSettings> = {
+  low: {
+    preset: 'low',
+    renderDistance: 'near',
+    shadows: 'off',
+    reflections: 'off',
+    particles: 'off',
+    resolution: 'eco',
+    brightness: 1.0,
+  },
+  medium: {
+    preset: 'medium',
+    renderDistance: 'medium',
+    shadows: 'low',
+    reflections: 'medium',
+    particles: 'low',
+    resolution: 'standard',
+    brightness: 1.0,
+  },
+  high: {
+    preset: 'high',
+    renderDistance: 'far',
+    shadows: 'high',
+    reflections: 'high',
+    particles: 'high',
+    resolution: 'sharp',
+    brightness: 1.0,
+  },
+};
+
+export type LanJoinMode = 'host' | 'join';
+
 export interface RemotePlayerState {
   id: string;
   name: string;
@@ -38,6 +86,7 @@ export interface LanPlayerSummary {
   name: string;
   vehicleId: VehicleId;
   paintHex: string;
+  isHost?: boolean;
 }
 
 export type LanConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

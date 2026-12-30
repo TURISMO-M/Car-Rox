@@ -1,14 +1,15 @@
+import { useState } from 'react';
 import {
   Camera,
+  Car,
+  ChevronLeft,
   Flag,
   Home,
-  Lightbulb,
   Menu,
+  Play,
   RotateCcw,
-  Smartphone,
+  SlidersHorizontal,
   Trophy,
-  Volume2,
-  VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
@@ -17,8 +18,8 @@ import type {
   CameraMode,
   CheckpointDef,
   ControlScheme,
-  DrawDistance,
   DriveInputs,
+  GraphicsSettings,
   LanConnectionStatus,
   LightingPreset,
   MissionId,
@@ -29,6 +30,7 @@ import type {
 import { VEHICLE_ORDER, VEHICLE_SPECS } from '../game/vehicles';
 import type { MiniMapRoadRect } from '../game/world';
 import { MiniMap, type MiniMapRemotePoint } from './MiniMap';
+import { OptionsPanel } from './OptionsPanel';
 import { TouchControls } from './TouchControls';
 
 interface DrivingHUDProps {
@@ -48,7 +50,7 @@ interface DrivingHUDProps {
   tractionControl: boolean;
   headlightsOn: boolean;
   lighting: LightingPreset;
-  drawDistance: DrawDistance;
+  graphics: GraphicsSettings;
   muted: boolean;
   settingsOpen: boolean;
   onToggleSettings: () => void;
@@ -65,7 +67,7 @@ interface DrivingHUDProps {
   onToggleTractionControl: () => void;
   onToggleHeadlights: () => void;
   onLightingChange: (preset: LightingPreset) => void;
-  onDrawDistanceChange: (dist: DrawDistance) => void;
+  onGraphicsChange: (next: GraphicsSettings) => void;
   onSpeedUnitChange: (unit: 'kmh' | 'mph') => void;
   onToggleMute: () => void;
   onReset: () => void;
@@ -100,7 +102,7 @@ export function DrivingHUD({
   tractionControl,
   headlightsOn,
   lighting,
-  drawDistance,
+  graphics,
   muted,
   settingsOpen,
   onToggleSettings,
@@ -117,7 +119,7 @@ export function DrivingHUD({
   onToggleTractionControl,
   onToggleHeadlights,
   onLightingChange,
-  onDrawDistanceChange,
+  onGraphicsChange,
   onSpeedUnitChange,
   onToggleMute,
   onReset,
@@ -125,6 +127,7 @@ export function DrivingHUD({
   onShift,
   onTouchInput,
 }: DrivingHUDProps) {
+  const [pauseView, setPauseView] = useState<'main' | 'garage' | 'options' | 'missions'>('main');
   const spec = VEHICLE_SPECS[vehicleId];
   const mission = telemetry.mission;
   const missionDef = MISSION_DEFS[mission.id];
@@ -231,16 +234,19 @@ export function DrivingHUD({
 
         <button
           type="button"
-          onClick={onToggleSettings}
+          onClick={() => {
+            setPauseView('main');
+            onToggleSettings();
+          }}
           className={`flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
             settingsOpen
               ? 'border-amber-400/70 bg-amber-500/25 text-amber-300'
               : 'border-white/15 bg-[#0d131c]/75 text-slate-100 hover:bg-[#172130]'
           }`}
-          aria-label="Open menu and garage"
+          aria-label="Open pause menu"
         >
           <Menu className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Menu</span>
+          <span className="hidden sm:inline">Pause</span>
         </button>
       </div>
 
@@ -366,311 +372,305 @@ export function DrivingHUD({
         />
       )}
 
-      {/* Slide-out Menu / Garage drawer */}
+      {/* Pause Menu Overlay with LAN Multiplayer, Garage, Options (Controls & Graphics) & Missions */}
       {settingsOpen && (
-        <aside className="pointer-events-auto fixed right-3 top-14 z-30 w-[min(320px,calc(100vw-24px))] max-h-[calc(100vh-72px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0f1722]/96 p-4 shadow-2xl">
-          <div className="flex items-center justify-between pb-3 border-b border-white/10">
-            <h2 className="font-display text-base font-bold text-white">Menu & Garage</h2>
-            <button
-              type="button"
-              onClick={onToggleSettings}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10"
-              aria-label="Close menu"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="mt-3.5 space-y-3.5 text-xs">
-            {/* Quick utility row */}
-            <div className="grid grid-cols-4 gap-1.5">
-              <button
-                type="button"
-                onClick={onToggleTouchControls}
-                className={`flex flex-col items-center gap-1 rounded-lg border py-2 ${
-                  showTouchControls
-                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                    : 'border-white/10 bg-white/5 text-slate-300'
-                }`}
-              >
-                <Smartphone className="h-4 w-4" />
-                <span className="text-[10px]">Touch</span>
-              </button>
-              <button
-                type="button"
-                onClick={onToggleHeadlights}
-                className={`flex flex-col items-center gap-1 rounded-lg border py-2 ${
-                  headlightsOn
-                    ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                    : 'border-white/10 bg-white/5 text-slate-300'
-                }`}
-              >
-                <Lightbulb className="h-4 w-4" />
-                <span className="text-[10px]">Lights</span>
-              </button>
-              <button
-                type="button"
-                onClick={onToggleMute}
-                className={`flex flex-col items-center gap-1 rounded-lg border py-2 ${
-                  muted
-                    ? 'border-white/10 bg-white/5 text-slate-400'
-                    : 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                }`}
-              >
-                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                <span className="text-[10px]">{muted ? 'Muted' : 'Sound'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onReturnToMenu}
-                className="flex flex-col items-center gap-1 rounded-lg border border-white/10 bg-white/5 py-2 text-slate-200 hover:bg-white/10"
-              >
-                <Home className="h-4 w-4" />
-                <span className="text-[10px]">Home</span>
-              </button>
-            </div>
-
-            {/* Missions picker */}
+        <div className="pointer-events-auto fixed inset-0 z-30 flex items-stretch bg-black/45">
+          <aside className="relative flex h-full w-[min(350px,92vw)] flex-col justify-between overflow-y-auto border-r-2 border-amber-500 bg-[#0d141e]/96 p-4 sm:p-5 shadow-2xl">
             <div>
-              <div className="mb-1.5 font-medium text-slate-300">Missions</div>
-              <div className="space-y-1">
-                {MISSION_ORDER.map((id) => {
-                  const def = MISSION_DEFS[id];
-                  const active = id === mission.id;
-                  const best = bestTimes[id];
-                  return (
+              {/* Header */}
+              <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                <div className="flex items-center gap-2">
+                  {pauseView !== 'main' && (
                     <button
-                      key={id}
                       type="button"
-                      onClick={() => {
-                        onStartMission(id);
-                        onToggleSettings();
-                      }}
-                      className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                        active
-                          ? 'border-amber-400 bg-amber-500/18 text-white'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-                      }`}
+                      onClick={() => setPauseView('main')}
+                      className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#182230] text-slate-200 hover:bg-[#223044]"
+                      aria-label="Back to pause menu"
                     >
-                      <div>
-                        <div className="font-semibold text-[11px]">{def.name}</div>
-                        <div className="text-[10px] text-slate-400">
-                          {def.timeLimitSec ? `${def.targetCount} goal · ${def.timeLimitSec}s limit` : 'Explore the full island'}
-                        </div>
-                      </div>
-                      {best !== undefined && (
-                        <span className="font-mono text-[10px] text-amber-400 tabular-nums">
-                          {formatTime(best)}
-                        </span>
-                      )}
+                      <ChevronLeft className="h-4 w-4" />
                     </button>
-                  );
-                })}
+                  )}
+                  <div>
+                    <h2 className="font-display text-xl font-bold leading-none text-white">
+                      {pauseView === 'main'
+                        ? 'Paused'
+                        : pauseView === 'garage'
+                          ? 'Garage'
+                          : pauseView === 'options'
+                            ? 'Options'
+                            : 'Missions'}
+                    </h2>
+                    <p className="mt-1 text-[10px] text-slate-400">
+                      {spec.name} · {missionDef.shortLabel}
+                      {lanStatus === 'connected' ? ` · LAN (${lanCount})` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPauseView('main');
+                    onToggleSettings();
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10"
+                  aria-label="Close pause menu"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-            </div>
 
-            {/* Vehicle selection */}
-            <div>
-              <div className="mb-1.5 font-medium text-slate-300">Vehicle</div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {VEHICLE_ORDER.map((id) => {
-                  const v = VEHICLE_SPECS[id];
-                  const active = id === vehicleId;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => onVehicleChange(id)}
-                      className={`rounded-lg border px-1.5 py-2 text-center transition-colors ${
-                        active
-                          ? 'border-amber-400 bg-amber-500/20 text-white'
-                          : 'border-white/10 bg-white/5 text-slate-300 hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="font-semibold whitespace-nowrap text-[11px]">{v.name}</div>
-                      <div className="text-[10px] text-slate-400">{v.drivetrain}</div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Paint */}
-            <div>
-              <div className="mb-1.5 font-medium text-slate-300">Paint</div>
-              <div className="flex items-center gap-2">
-                {spec.swatches.map((sw) => (
+              {/* Main Pause Menu */}
+              {pauseView === 'main' && (
+                <div className="mt-4 flex flex-col gap-2">
                   <button
-                    key={sw.hex}
                     type="button"
-                    onClick={() => onPaintChange(sw.hex)}
-                    title={sw.name}
-                    aria-label={sw.name}
-                    className={`h-7 w-7 rounded-lg border-2 transition-transform ${
-                      paintHex.toLowerCase() === sw.hex.toLowerCase()
-                        ? 'scale-110 border-white'
-                        : 'border-white/20'
-                    }`}
-                    style={{ backgroundColor: sw.hex }}
+                    onClick={onToggleSettings}
+                    className="carrox-slant-btn flex items-center gap-3 bg-amber-500 px-4 py-3 text-left font-display text-sm font-bold text-slate-950 hover:bg-amber-400"
+                  >
+                    <Play className="h-4 w-4 fill-current" />
+                    <span>Resume</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleSettings();
+                      onOpenLan();
+                    }}
+                    className="carrox-slant-btn flex items-center justify-between bg-[#1b2430] px-4 py-3 pr-7 text-left font-display text-sm font-bold text-white hover:bg-[#243040]"
+                  >
+                    <span className="flex items-center gap-3">
+                      <Wifi className="h-4 w-4 text-emerald-400" />
+                      <span>LAN Multiplayer</span>
+                    </span>
+                    <span className="text-[10px] font-sans font-semibold text-emerald-300">
+                      {lanStatus === 'connected' ? `${lanCount} online` : 'Host / Join'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPauseView('garage')}
+                    className="carrox-slant-btn flex items-center gap-3 bg-[#1b2430] px-4 py-3 text-left font-display text-sm font-bold text-white hover:bg-[#243040]"
+                  >
+                    <Car className="h-4 w-4 text-amber-400" />
+                    <span>Garage</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPauseView('options')}
+                    className="carrox-slant-btn flex items-center gap-3 bg-[#1b2430] px-4 py-3 text-left font-display text-sm font-bold text-white hover:bg-[#243040]"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 text-amber-400" />
+                    <span>Options</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPauseView('missions')}
+                    className="carrox-slant-btn flex items-center gap-3 bg-[#1b2430] px-4 py-3 text-left font-display text-sm font-bold text-white hover:bg-[#243040]"
+                  >
+                    <Flag className="h-4 w-4 text-amber-400" />
+                    <span>Missions</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReset();
+                      onToggleSettings();
+                    }}
+                    className="carrox-slant-btn flex items-center gap-3 bg-[#1b2430] px-4 py-3 text-left font-display text-sm font-bold text-white hover:bg-[#243040]"
+                  >
+                    <RotateCcw className="h-4 w-4 text-slate-300" />
+                    <span>Restart</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPauseView('main');
+                      onReturnToMenu();
+                    }}
+                    className="carrox-slant-btn flex items-center gap-3 bg-[#1b2430] px-4 py-3 text-left font-display text-sm font-bold text-slate-200 hover:bg-[#243040]"
+                  >
+                    <Home className="h-4 w-4 text-slate-400" />
+                    <span>Main Menu</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Garage View */}
+              {pauseView === 'garage' && (
+                <div className="mt-4 space-y-4 text-xs">
+                  <div>
+                    <div className="mb-1.5 font-medium text-slate-300">Vehicle</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {VEHICLE_ORDER.map((id) => {
+                        const v = VEHICLE_SPECS[id];
+                        const active = id === vehicleId;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => onVehicleChange(id)}
+                            className={`rounded-lg border px-1.5 py-2.5 text-center transition-colors ${
+                              active
+                                ? 'border-amber-400 bg-amber-500/20 text-white'
+                                : 'border-white/10 bg-[#182230] text-slate-300 hover:bg-[#223044]'
+                            }`}
+                          >
+                            <div className="font-semibold whitespace-nowrap text-[11px]">{v.name}</div>
+                            <div className="text-[10px] text-slate-400">{v.drivetrain}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 font-medium text-slate-300">Paint</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {spec.swatches.map((sw) => (
+                        <button
+                          key={sw.hex}
+                          type="button"
+                          onClick={() => onPaintChange(sw.hex)}
+                          title={sw.name}
+                          aria-label={sw.name}
+                          className={`h-8 w-8 rounded-lg border-2 transition-transform ${
+                            paintHex.toLowerCase() === sw.hex.toLowerCase()
+                              ? 'scale-110 border-white'
+                              : 'border-white/20'
+                          }`}
+                          style={{ backgroundColor: sw.hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 font-medium text-slate-300">Camera Angle</div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(['chase', 'drift', 'hood', 'cockpit', 'orbit'] as CameraMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onCameraMode(m)}
+                          className={`rounded-md py-1.5 capitalize text-[11px] ${
+                            cameraMode === m
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-[#182230] text-slate-300 hover:bg-[#223044]'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-1.5 font-medium text-slate-300">Time of Day</div>
+                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[#182230] p-1">
+                      {(['day', 'golden', 'dusk'] as LightingPreset[]).map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => onLightingChange(p)}
+                          className={`rounded-md py-1.5 capitalize text-[11px] ${
+                            lighting === p
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'text-slate-300'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Options View (Control Settings + Graphics Settings) */}
+              {pauseView === 'options' && (
+                <div className="mt-4">
+                  <OptionsPanel
+                    compact
+                    graphics={graphics}
+                    transmission={transmission}
+                    controlScheme={controlScheme}
+                    showTouchControls={showTouchControls}
+                    tractionControl={tractionControl}
+                    headlightsOn={headlightsOn}
+                    speedUnit={telemetry.speedUnit}
+                    muted={muted}
+                    onGraphicsChange={onGraphicsChange}
+                    onTransmissionChange={onTransmissionChange}
+                    onControlSchemeChange={onControlSchemeChange}
+                    onToggleTouchControls={onToggleTouchControls}
+                    onToggleTractionControl={onToggleTractionControl}
+                    onToggleHeadlights={onToggleHeadlights}
+                    onSpeedUnitChange={onSpeedUnitChange}
+                    onToggleMute={onToggleMute}
                   />
-                ))}
-              </div>
-            </div>
-
-            {/* Camera */}
-            <div>
-              <div className="mb-1.5 font-medium text-slate-300">Camera</div>
-              <div className="grid grid-cols-5 gap-1">
-                {(['chase', 'drift', 'hood', 'cockpit', 'orbit'] as CameraMode[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onCameraMode(m)}
-                    className={`rounded-md py-1.5 capitalize text-[11px] ${
-                      cameraMode === m
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Draw Distance (Streaming LOD) */}
-            <div>
-              <div className="mb-1.5 font-medium text-slate-300">Render Distance</div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/5 p-0.5">
-                {([
-                  { id: 'near', label: 'Near' },
-                  { id: 'medium', label: 'Medium' },
-                  { id: 'far', label: 'Far' },
-                ] as const).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onDrawDistanceChange(opt.id)}
-                    className={`rounded-md py-1.5 ${
-                      drawDistance === opt.id
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Gearbox & Touch Steer */}
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <div className="mb-1.5 font-medium text-slate-300">Gearbox</div>
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/5 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onTransmissionChange('auto')}
-                    className={`rounded-md py-1.5 ${
-                      transmission === 'auto'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    Auto
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onTransmissionChange('manual')}
-                    className={`rounded-md py-1.5 ${
-                      transmission === 'manual'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    Manual
-                  </button>
                 </div>
-              </div>
+              )}
 
-              <div>
-                <div className="mb-1.5 font-medium text-slate-300">Steer Style</div>
-                <div className="grid grid-cols-2 gap-1 rounded-lg bg-white/5 p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => onControlSchemeChange('buttons')}
-                    className={`rounded-md py-1.5 ${
-                      controlScheme === 'buttons'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    Keys
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onControlSchemeChange('wheel')}
-                    className={`rounded-md py-1.5 ${
-                      controlScheme === 'wheel'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    Wheel
-                  </button>
+              {/* Missions View */}
+              {pauseView === 'missions' && (
+                <div className="mt-4 space-y-1.5 text-xs">
+                  {MISSION_ORDER.map((id) => {
+                    const def = MISSION_DEFS[id];
+                    const active = id === mission.id;
+                    const best = bestTimes[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          onStartMission(id);
+                          setPauseView('main');
+                          onToggleSettings();
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500/18 text-white'
+                            : 'border-white/10 bg-[#182230] text-slate-300 hover:bg-[#223044]'
+                        }`}
+                      >
+                        <div>
+                          <div className="font-semibold text-xs">{def.name}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {def.timeLimitSec
+                              ? `${def.targetCount} goal · ${def.timeLimitSec}s limit`
+                              : 'Explore the full island'}
+                          </div>
+                        </div>
+                        {best !== undefined && (
+                          <span className="font-mono text-[10px] text-amber-400 tabular-nums">
+                            {formatTime(best)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
+              )}
             </div>
+          </aside>
 
-            {/* Time of Day */}
-            <div>
-              <div className="mb-1.5 font-medium text-slate-300">Time of Day</div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-white/5 p-0.5">
-                {(['day', 'golden', 'dusk'] as LightingPreset[]).map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => onLightingChange(p)}
-                    className={`rounded-md py-1.5 capitalize ${
-                      lighting === p
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'text-slate-300'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* TC & Unit */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={onToggleTractionControl}
-                className={`rounded-lg border px-2.5 py-2 text-left ${
-                  tractionControl
-                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
-                    : 'border-white/10 bg-white/5 text-slate-300'
-                }`}
-              >
-                <div className="font-semibold">Traction Ctrl</div>
-                <div className="text-[10px] opacity-80">{tractionControl ? 'On' : 'Drift Mode'}</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onSpeedUnitChange(telemetry.speedUnit === 'kmh' ? 'mph' : 'kmh')}
-                className="rounded-lg border border-white/10 bg-white/5 px-2.5 py-2 text-left text-slate-200 hover:bg-white/10"
-              >
-                <div className="font-semibold">Units</div>
-                <div className="text-[10px] text-slate-400">
-                  {telemetry.speedUnit === 'kmh' ? 'KM/H' : 'MPH'}
-                </div>
-              </button>
-            </div>
-          </div>
-        </aside>
+          {/* Tap right side backdrop to resume */}
+          <button
+            type="button"
+            className="flex-1 cursor-default"
+            onClick={() => {
+              setPauseView('main');
+              onToggleSettings();
+            }}
+            aria-label="Resume game"
+          />
+        </div>
       )}
     </div>
   );
