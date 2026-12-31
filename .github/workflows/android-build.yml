@@ -59,7 +59,7 @@ jobs:
             npx cap add android
           fi
 
-      - name: Configure Android manifest and network security for LAN multiplayer
+      - name: Configure Android manifest and network security for UDP LAN multiplayer
         run: |
           XML_DIR="android/app/src/main/res/xml"
           mkdir -p "$XML_DIR"
@@ -91,12 +91,12 @@ jobs:
             done
           fi
 
-      - name: Install native fullscreen, exit bridge, and direct Java LAN server/client
+      - name: Install native fullscreen, exit bridge, and pure UDP LAN engine (v0.15)
         run: |
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
-            sed -i 's/versionCode [0-9]*/versionCode 14/' "$GRADLE_FILE"
-            sed -i 's/versionName "[^"]*"/versionName "0.14"/' "$GRADLE_FILE"
+            sed -i 's/versionCode [0-9]*/versionCode 15/' "$GRADLE_FILE"
+            sed -i 's/versionName "[^"]*"/versionName "0.15"/' "$GRADLE_FILE"
           fi
 
           MAIN_JAVA=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
@@ -110,32 +110,18 @@ jobs:
 
           import android.content.Context;
           import android.net.wifi.WifiManager;
-          import android.util.Base64;
-          import java.io.BufferedInputStream;
-          import java.io.ByteArrayOutputStream;
-          import java.io.DataInputStream;
-          import java.io.IOException;
-          import java.io.InputStream;
-          import java.io.OutputStream;
           import java.net.DatagramPacket;
           import java.net.DatagramSocket;
-          import java.net.HttpURLConnection;
           import java.net.Inet4Address;
           import java.net.InetAddress;
           import java.net.InetSocketAddress;
           import java.net.InterfaceAddress;
           import java.net.NetworkInterface;
-          import java.net.ServerSocket;
-          import java.net.Socket;
           import java.net.SocketTimeoutException;
-          import java.net.URL;
           import java.nio.charset.StandardCharsets;
-          import java.security.MessageDigest;
-          import java.security.SecureRandom;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Enumeration;
-          import java.util.HashMap;
           import java.util.LinkedHashMap;
           import java.util.LinkedHashSet;
           import java.util.List;
@@ -143,32 +129,28 @@ jobs:
           import java.util.Map;
           import java.util.Set;
           import java.util.concurrent.ConcurrentHashMap;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
           import java.util.concurrent.atomic.AtomicBoolean;
           import java.util.concurrent.atomic.AtomicInteger;
           import org.json.JSONArray;
           import org.json.JSONObject;
 
           public class CarRoxLanServer {
-              public static final int PORT = 3000;
-              public static final int DISCOVERY_PORT = 3001;
-              private static final String WS_GUID = "258EAFA5-E914-47DA-95AB-C5AB0DC85B11";
+              public static final int GAME_PORT = 41234;
+              public static final int DISCOVERY_PORT = 41235;
               private static final String DISCOVER_PING = "CARROX_DISCOVER";
+              private static final long PEER_TIMEOUT_MS = 9000L;
 
-              private static final AtomicBoolean running = new AtomicBoolean(false);
+              private static final AtomicBoolean hostRunning = new AtomicBoolean(false);
               private static final AtomicInteger nextClientId = new AtomicInteger(1);
               private static final Object roomLock = new Object();
-              private static final SecureRandom rng = new SecureRandom();
 
-              private static ServerSocket serverSocket = null;
-              private static DatagramSocket beaconSocket = null;
-              private static DatagramSocket discoverListenSocket = null;
-              private static Thread acceptThread = null;
+              private static DatagramSocket gameSocket = null;
+              private static DatagramSocket discoverySocket = null;
+              private static Thread gameRecvThread = null;
               private static Thread beaconThread = null;
               private static Thread discoverThread = null;
+              private static Thread reaperThread = null;
               private static WifiManager.MulticastLock multicastLock = null;
-              private static ExecutorService pool = null;
 
               private static final Map<String, Map<String, Client>> rooms = new ConcurrentHashMap<>();
               private static final Map<String, String> roomHosts = new ConcurrentHashMap<>();
@@ -177,14 +159,20 @@ jobs:
               private static volatile Client localHostClient = null;
               private static volatile EventListener eventListener = null;
 
-              // Native TCP WebSocket peer client (used by Joining Android phone to bypass WebView restrictions)
-              private static volatile Socket peerSocket = null;
-              private static volatile OutputStream peerOut = null;
-              private static final AtomicBoolean peerConnected = new AtomicBoolean(false);
-              private static final Object peerWriteLock = new Object();
+              // Pure UDP Join Peer Client state
+              private static final AtomicBoolean peerActive = new AtomicBoolean(false);
+              private static final AtomicBoolean peerJoined = new AtomicBoolean(false);
+              private static DatagramSocket peerSocket = null;
+              private static volatile InetAddress peerHostAddr = null;
+              private static volatile int peerHostPort = GAME_PORT;
+              private static volatile String peerLastJoinJson = null;
+              private static volatile long peerLastSentMs = 0L;
+              private static volatile long peerLastRecvMs = 0L;
+              private static Thread peerRecvThread = null;
+              private static Thread peerPumpThread = null;
 
-              public interface ScanCallback {
-                  void onComplete(String jsonArray);
+              public interface StringCallback {
+                  void onComplete(String json);
               }
 
               public interface EventListener {
@@ -209,11 +197,18 @@ jobs:
                   emitNativeEvent(o.toString());
               }
 
+              private static class NetInfo {
+                  final List<String> ips = new ArrayList<>();
+                  String primaryIp = "";
+                  String networkType = "Offline";
+              }
+
               private static class Client {
                   final String id;
-                  final Socket socket;
-                  final OutputStream out;
+                  final String clientKey;
                   final boolean isLocal;
+                  volatile InetAddress address;
+                  volatile int port;
                   volatile String room = null;
                   volatile String name = "Driver";
                   volatile String vehicleId = "coupe";
@@ -222,12 +217,19 @@ jobs:
                   volatile double steerAngle = 0, speedKmh = 0, wheelSpin = 0;
                   volatile boolean braking = false, reversing = false, headlights = false;
                   volatile long ts = System.currentTimeMillis();
+                  volatile long lastSeenMs = System.currentTimeMillis();
 
-                  Client(String id, Socket socket, OutputStream out, boolean isLocal) {
+                  Client(String id, String clientKey, InetAddress address, int port, boolean isLocal) {
                       this.id = id;
-                      this.socket = socket;
-                      this.out = out;
+                      this.clientKey = clientKey;
+                      this.address = address;
+                      this.port = port;
                       this.isLocal = isLocal;
+                  }
+
+                  String endpointKey() {
+                      if (isLocal || address == null) return "local";
+                      return address.getHostAddress() + ":" + port;
                   }
 
                   JSONObject toPlayerJson(boolean isHost) {
@@ -261,61 +263,127 @@ jobs:
                           emitNativeEvent(text);
                           return;
                       }
-                      if (out == null) return;
-                      byte[] payload = text.getBytes(StandardCharsets.UTF_8);
-                      synchronized (out) {
-                          try {
-                              out.write(0x81);
-                              if (payload.length < 126) {
-                                  out.write(payload.length);
-                              } else if (payload.length <= 65535) {
-                                  out.write(126);
-                                  out.write((payload.length >> 8) & 0xFF);
-                                  out.write(payload.length & 0xFF);
-                              } else {
-                                  out.write(127);
-                                  long len = payload.length;
-                                  for (int i = 7; i >= 0; i--) {
-                                      out.write((int) ((len >> (8 * i)) & 0xFF));
-                                  }
-                              }
-                              out.write(payload);
-                              out.flush();
-                          } catch (Exception ignored) {}
-                      }
-                  }
-
-                  void sendPong(byte[] data) {
-                      if (out == null) return;
-                      synchronized (out) {
-                          try {
-                              out.write(0x8A);
-                              int len = Math.min(data.length, 125);
-                              out.write(len);
-                              if (len > 0) out.write(data, 0, len);
-                              out.flush();
-                          } catch (Exception ignored) {}
-                      }
+                      DatagramSocket ds = gameSocket;
+                      InetAddress addr = this.address;
+                      int p = this.port;
+                      if (ds == null || ds.isClosed() || addr == null || p <= 0) return;
+                      byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                      try {
+                          ds.send(new DatagramPacket(bytes, bytes.length, addr, p));
+                      } catch (Exception ignored) {}
                   }
               }
 
-              // Direct in-process Host methods (ZERO loopback WebSocket needed!)
+              // =========================================================================
+              // HOST ENGINE (In-process host player + UDP game server on port 41234)
+              // =========================================================================
+              public static synchronized String start(Context context) {
+                  JSONObject resp = new JSONObject();
+                  try {
+                      if (hostRunning.get() && gameSocket != null && !gameSocket.isClosed()) {
+                          NetInfo ni = detectNetwork();
+                          resp.put("ok", true);
+                          resp.put("running", true);
+                          resp.put("port", GAME_PORT);
+                          resp.put("ips", new JSONArray(ni.ips));
+                          resp.put("primaryIp", ni.primaryIp);
+                          resp.put("networkType", ni.networkType);
+                          return resp.toString();
+                      }
+
+                      acquireMulticastLock(context);
+
+                      DatagramSocket gs = new DatagramSocket(null);
+                      gs.setReuseAddress(true);
+                      gs.setBroadcast(true);
+                      gs.bind(new InetSocketAddress("0.0.0.0", GAME_PORT));
+                      gameSocket = gs;
+
+                      hostRunning.set(true);
+
+                      gameRecvThread = new Thread(CarRoxLanServer::runGameRecvLoop, "CarRoxUdpGame");
+                      gameRecvThread.setDaemon(true);
+                      gameRecvThread.start();
+
+                      beaconThread = new Thread(CarRoxLanServer::runBeaconLoop, "CarRoxUdpBeacon");
+                      beaconThread.setDaemon(true);
+                      beaconThread.start();
+
+                      discoverThread = new Thread(CarRoxLanServer::runDiscoverResponder, "CarRoxUdpDiscover");
+                      discoverThread.setDaemon(true);
+                      discoverThread.start();
+
+                      reaperThread = new Thread(CarRoxLanServer::runReaperLoop, "CarRoxUdpReaper");
+                      reaperThread.setDaemon(true);
+                      reaperThread.start();
+
+                      NetInfo ni = detectNetwork();
+                      resp.put("ok", true);
+                      resp.put("running", true);
+                      resp.put("port", GAME_PORT);
+                      resp.put("ips", new JSONArray(ni.ips));
+                      resp.put("primaryIp", ni.primaryIp);
+                      resp.put("networkType", ni.networkType);
+                  } catch (Exception e) {
+                      stop();
+                      try {
+                          resp.put("ok", false);
+                          resp.put("port", GAME_PORT);
+                          resp.put("ips", new JSONArray());
+                          resp.put("primaryIp", "");
+                          resp.put("networkType", "Offline");
+                          resp.put("error", e.getMessage() != null ? e.getMessage() : "Could not open UDP port " + GAME_PORT);
+                      } catch (Exception ignored) {}
+                  }
+                  return resp.toString();
+              }
+
+              public static synchronized void stop() {
+                  hostRunning.set(false);
+                  localHostClient = null;
+                  if (gameSocket != null) {
+                      try { gameSocket.close(); } catch (Exception ignored) {}
+                      gameSocket = null;
+                  }
+                  if (discoverySocket != null) {
+                      try { discoverySocket.close(); } catch (Exception ignored) {}
+                      discoverySocket = null;
+                  }
+                  synchronized (roomLock) {
+                      rooms.clear();
+                      roomHosts.clear();
+                      roomOpenFlags.clear();
+                  }
+                  if (!peerActive.get()) {
+                      releaseMulticastLock();
+                  }
+              }
+
               public static void hostConnect(Context context, String joinJson) {
-                  start(context);
+                  String startRes = start(context);
+                  try {
+                      JSONObject obj = new JSONObject(startRes);
+                      if (!obj.optBoolean("ok", false)) {
+                          emitSynthetic("__native_error", obj.optString("error", "Could not start UDP host server."));
+                          return;
+                      }
+                  } catch (Exception ignored) {}
+
                   if (localHostClient != null) {
                       removeClient(localHostClient);
                       localHostClient = null;
                   }
                   String id = "h" + nextClientId.getAndIncrement() + "_" + Integer.toHexString((int) (System.nanoTime() & 0xFFFF));
-                  Client c = new Client(id, null, null, true);
+                  Client c = new Client(id, "host_local", null, 0, true);
                   localHostClient = c;
-                  handleMessage(c, joinJson);
+                  handleMessage(c, joinJson, null, 0);
               }
 
               public static void hostSend(String msgJson) {
                   Client c = localHostClient;
                   if (c != null) {
-                      handleMessage(c, msgJson);
+                      c.lastSeenMs = System.currentTimeMillis();
+                      handleMessage(c, msgJson, null, 0);
                   }
               }
 
@@ -328,278 +396,374 @@ jobs:
                   stop();
               }
 
-              // Direct native TCP/WebSocket Join client (bypasses WebView cleartext/CORS/ws blocks!)
-              public static void peerConnect(String hostAddress, int port, final String joinJson) {
-                  peerDisconnect();
-                  final String cleanHost = hostAddress == null ? "" : hostAddress.trim();
-                  final int targetPort = port > 0 ? port : PORT;
-                  Thread t = new Thread(() -> {
+              private static void runGameRecvLoop() {
+                  byte[] buf = new byte[4096];
+                  while (hostRunning.get()) {
+                      DatagramSocket ds = gameSocket;
+                      if (ds == null || ds.isClosed()) break;
                       try {
-                          Socket sock = new Socket();
-                          sock.setTcpNoDelay(true);
-                          sock.connect(new InetSocketAddress(cleanHost, targetPort), 5000);
-                          sock.setSoTimeout(5000);
-                          OutputStream out = sock.getOutputStream();
-                          BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
+                          DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                          ds.receive(pkt);
+                          String raw = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
+                          if (raw.isEmpty()) continue;
 
-                          byte[] keyBytes = new byte[16];
-                          rng.nextBytes(keyBytes);
-                          String wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+                          InetAddress senderAddr = pkt.getAddress();
+                          int senderPort = pkt.getPort();
+                          if (senderAddr == null) continue;
 
-                          String req = "GET /ws HTTP/1.1\r\n"
-                              + "Host: " + cleanHost + ":" + targetPort + "\r\n"
-                              + "Upgrade: websocket\r\n"
-                              + "Connection: Upgrade\r\n"
-                              + "Sec-WebSocket-Key: " + wsKey + "\r\n"
-                              + "Sec-WebSocket-Version: 13\r\n\r\n";
-                          out.write(req.getBytes(StandardCharsets.UTF_8));
-                          out.flush();
-
-                          String statusLine = readHttpLine(in);
-                          if (statusLine == null || !statusLine.contains("101")) {
-                              try { sock.close(); } catch (Exception ignored) {}
-                              emitSynthetic("__native_error", "Host rejected connection (" + (statusLine != null ? statusLine : "no response") + ").");
-                              return;
+                          JSONObject msg;
+                          try {
+                              msg = new JSONObject(raw);
+                          } catch (Exception e) {
+                              continue;
                           }
-                          String line;
-                          while ((line = readHttpLine(in)) != null && !line.isEmpty()) {
-                              // drain response headers
+                          String type = msg.optString("type", "");
+
+                          // Instant UDP Ping -> Pong echo for the LAN Connection Test
+                          if ("ping".equals(type)) {
+                              JSONObject pong = new JSONObject();
+                              try {
+                                  NetInfo ni = detectNetwork();
+                                  pong.put("type", "pong");
+                                  pong.put("seq", msg.optInt("seq", 0));
+                                  pong.put("netType", ni.networkType);
+                                  pong.put("rooms", buildRoomSummaries().length());
+                              } catch (Exception ignored) {}
+                              byte[] pBytes = pong.toString().getBytes(StandardCharsets.UTF_8);
+                              ds.send(new DatagramPacket(pBytes, pBytes.length, senderAddr, senderPort));
+                              continue;
                           }
 
-                          sock.setSoTimeout(0);
-                          peerSocket = sock;
-                          peerOut = out;
-                          peerConnected.set(true);
+                          Client client = findClientByEndpointOrKey(senderAddr, senderPort, msg.optString("clientKey", ""));
+                          if (client != null) {
+                              client.address = senderAddr;
+                              client.port = senderPort;
+                              client.lastSeenMs = System.currentTimeMillis();
+                          }
 
-                          // Send initial join packet immediately as a masked client WebSocket text frame
-                          peerSend(joinJson);
+                          if (client == null && ("join".equals(type) || "host".equals(type))) {
+                              String ck = msg.optString("clientKey", senderAddr.getHostAddress() + ":" + senderPort);
+                              String cid = "u" + nextClientId.getAndIncrement() + "_" + Integer.toHexString((int) (System.nanoTime() & 0xFFFF));
+                              client = new Client(cid, ck, senderAddr, senderPort, false);
+                          }
 
-                          DataInputStream din = new DataInputStream(in);
-                          ByteArrayOutputStream fragBuf = new ByteArrayOutputStream();
-                          int fragOpcode = 0;
-
-                          while (peerConnected.get() && !sock.isClosed()) {
-                              int b1 = din.read();
-                              if (b1 == -1) break;
-                              int b2 = din.read();
-                              if (b2 == -1) break;
-
-                              boolean fin = (b1 & 0x80) != 0;
-                              int opcode = b1 & 0x0F;
-                              boolean masked = (b2 & 0x80) != 0;
-                              long len = b2 & 0x7F;
-                              if (len == 126) len = din.readUnsignedShort();
-                              else if (len == 127) len = din.readLong();
-                              if (len < 0 || len > 1024 * 1024) break;
-
-                              byte[] mask = new byte[4];
-                              if (masked) din.readFully(mask);
-                              byte[] payload = new byte[(int) len];
-                              if (len > 0) din.readFully(payload);
-                              if (masked) {
-                                  for (int i = 0; i < payload.length; i++) {
-                                      payload[i] = (byte) (payload[i] ^ mask[i % 4]);
-                                  }
-                              }
-
-                              if (opcode == 0x8) {
-                                  break;
-                              } else if (opcode == 0x9) {
-                                  sendMaskedFrame(0x8A, payload);
-                              } else if (opcode == 0x1 || opcode == 0x0) {
-                                  if (opcode == 0x1) {
-                                      fragBuf.reset();
-                                      fragOpcode = 0x1;
-                                  }
-                                  if (fragOpcode == 0x1) {
-                                      fragBuf.write(payload);
-                                      if (fin) {
-                                          String msgStr = fragBuf.toString("UTF-8");
-                                          fragBuf.reset();
-                                          fragOpcode = 0;
-                                          emitNativeEvent(msgStr);
-                                      }
-                                  }
-                              }
+                          if (client != null) {
+                              handleMessage(client, raw, senderAddr, senderPort);
                           }
                       } catch (Exception e) {
-                          if (peerConnected.get() || peerSocket == null) {
-                              String detail = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
-                              emitSynthetic("__native_error", "Could not reach " + cleanHost + ":" + targetPort + " (" + detail + ").");
-                          }
-                      } finally {
-                          boolean wasConnected = peerConnected.getAndSet(false);
-                          Socket s = peerSocket;
-                          peerSocket = null;
-                          peerOut = null;
-                          if (s != null) {
-                              try { s.close(); } catch (Exception ignored) {}
-                          }
-                          if (wasConnected) {
-                              emitSynthetic("__native_close", null);
+                          if (!hostRunning.get()) break;
+                      }
+                  }
+              }
+
+              private static Client findClientByEndpointOrKey(InetAddress addr, int port, String clientKey) {
+                  String ep = addr.getHostAddress() + ":" + port;
+                  synchronized (roomLock) {
+                      for (Map<String, Client> room : rooms.values()) {
+                          for (Client c : room.values()) {
+                              if (c.isLocal) continue;
+                              if (clientKey != null && !clientKey.isEmpty() && clientKey.equals(c.clientKey)) {
+                                  return c;
+                              }
+                              if (ep.equals(c.endpointKey())) {
+                                  return c;
+                              }
                           }
                       }
-                  }, "CarRoxPeerClient");
+                  }
+                  return null;
+              }
+
+              private static void runReaperLoop() {
+                  while (hostRunning.get()) {
+                      try {
+                          Thread.sleep(2000);
+                      } catch (InterruptedException e) {
+                          break;
+                      }
+                      long now = System.currentTimeMillis();
+                      List<Client> expired = new ArrayList<>();
+                      synchronized (roomLock) {
+                          for (Map<String, Client> room : rooms.values()) {
+                              for (Client c : room.values()) {
+                                  if (c.isLocal) continue;
+                                  if (now - c.lastSeenMs > PEER_TIMEOUT_MS) {
+                                      expired.add(c);
+                                  }
+                              }
+                          }
+                      }
+                      for (Client c : expired) {
+                          removeClient(c);
+                      }
+                  }
+              }
+
+              // =========================================================================
+              // PURE UDP JOIN CLIENT (Retry join, 20 Hz state, 2s heartbeat, 2x leave)
+              // =========================================================================
+              public static void peerConnect(Context context, String hostAddress, int port, final String joinJson) {
+                  peerDisconnect();
+                  acquireMulticastLock(context);
+                  final String cleanHost = hostAddress == null ? "" : hostAddress.trim();
+                  final int targetPort = (port > 0 && port != 3000) ? port : GAME_PORT;
+                  try {
+                      InetAddress addr = InetAddress.getByName(cleanHost);
+                      DatagramSocket ds = new DatagramSocket(0);
+                      ds.setReuseAddress(true);
+                      ds.setBroadcast(true);
+                      ds.setSoTimeout(500);
+                      peerSocket = ds;
+                      peerHostAddr = addr;
+                      peerHostPort = targetPort;
+                      peerLastJoinJson = joinJson;
+                      peerJoined.set(false);
+                      peerActive.set(true);
+                      long now = System.currentTimeMillis();
+                      peerLastSentMs = now;
+                      peerLastRecvMs = now;
+
+                      peerRecvThread = new Thread(CarRoxLanServer::runPeerRecvLoop, "CarRoxUdpPeerRecv");
+                      peerRecvThread.setDaemon(true);
+                      peerRecvThread.start();
+
+                      peerPumpThread = new Thread(CarRoxLanServer::runPeerPumpLoop, "CarRoxUdpPeerPump");
+                      peerPumpThread.setDaemon(true);
+                      peerPumpThread.start();
+                  } catch (Exception e) {
+                      peerDisconnect();
+                      emitSynthetic("__native_error", "Invalid Host IP: " + cleanHost);
+                  }
+              }
+
+              private static void runPeerPumpLoop() {
+                  int joinAttempts = 0;
+                  while (peerActive.get()) {
+                      try {
+                          long now = System.currentTimeMillis();
+                          if (!peerJoined.get()) {
+                              if (joinAttempts >= 6) {
+                                  String h = peerHostAddr != null ? peerHostAddr.getHostAddress() : "";
+                                  int p = peerHostPort;
+                                  peerDisconnectInternal(false);
+                                  emitSynthetic(
+                                      "__native_error",
+                                      "No UDP reply from " + h + ":" + p + ". Try Mobile Hotspot or Wi-Fi Direct if the router blocks peer traffic."
+                                  );
+                                  return;
+                              }
+                              String jj = peerLastJoinJson;
+                              if (jj != null) {
+                                  peerSendRaw(jj);
+                              }
+                              joinAttempts++;
+                              Thread.sleep(450);
+                          } else {
+                              if (now - peerLastRecvMs > PEER_TIMEOUT_MS + 2000L) {
+                                  peerDisconnectInternal(true);
+                                  return;
+                              }
+                              if (now - peerLastSentMs > 2000L) {
+                                  peerSendRaw("{\"type\":\"heartbeat\"}");
+                              }
+                              Thread.sleep(400);
+                          }
+                      } catch (InterruptedException e) {
+                          break;
+                      } catch (Exception ignored) {}
+                  }
+              }
+
+              private static void runPeerRecvLoop() {
+                  byte[] buf = new byte[4096];
+                  while (peerActive.get()) {
+                      DatagramSocket ds = peerSocket;
+                      if (ds == null || ds.isClosed()) break;
+                      try {
+                          DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                          ds.receive(pkt);
+                          String msgStr = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
+                          if (msgStr.isEmpty()) continue;
+                          peerLastRecvMs = System.currentTimeMillis();
+
+                          try {
+                              JSONObject obj = new JSONObject(msgStr);
+                              String t = obj.optString("type", "");
+                              if ("welcome".equals(t)) {
+                                  peerJoined.set(true);
+                              } else if ("error".equals(t)) {
+                                  peerDisconnectInternal(false);
+                                  emitNativeEvent(msgStr);
+                                  return;
+                              } else if ("heartbeat_ack".equals(t) || "pong".equals(t)) {
+                                  continue;
+                              }
+                          } catch (Exception ignored) {}
+
+                          emitNativeEvent(msgStr);
+                      } catch (SocketTimeoutException ignored) {
+                      } catch (Exception e) {
+                          if (!peerActive.get()) break;
+                      }
+                  }
+              }
+
+              private static void peerSendRaw(String text) {
+                  DatagramSocket ds = peerSocket;
+                  InetAddress addr = peerHostAddr;
+                  int port = peerHostPort;
+                  if (ds == null || ds.isClosed() || addr == null || text == null) return;
+                  try {
+                      byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                      ds.send(new DatagramPacket(bytes, bytes.length, addr, port));
+                      peerLastSentMs = System.currentTimeMillis();
+                  } catch (Exception ignored) {}
+              }
+
+              public static void peerSend(String text) {
+                  if (!peerActive.get() || text == null) return;
+                  peerSendRaw(text);
+              }
+
+              public static void peerDisconnect() {
+                  if (peerActive.get() && peerJoined.get()) {
+                      peerSendRaw("{\"type\":\"leave\"}");
+                      peerSendRaw("{\"type\":\"leave\"}");
+                  }
+                  peerDisconnectInternal(false);
+              }
+
+              private static void peerDisconnectInternal(boolean notifyClose) {
+                  boolean wasActive = peerActive.getAndSet(false);
+                  peerJoined.set(false);
+                  DatagramSocket ds = peerSocket;
+                  peerSocket = null;
+                  peerHostAddr = null;
+                  peerLastJoinJson = null;
+                  if (ds != null) {
+                      try { ds.close(); } catch (Exception ignored) {}
+                  }
+                  if (!hostRunning.get()) {
+                      releaseMulticastLock();
+                  }
+                  if (notifyClose && wasActive) {
+                      emitSynthetic("__native_close", null);
+                  }
+              }
+
+              // =========================================================================
+              // CONNECTION TEST (3-packet UDP Ping measuring round-trip latency in ms)
+              // =========================================================================
+              public static void testConnectionAsync(Context context, final String targetIp, final int port, final StringCallback cb) {
+                  Thread t = new Thread(() -> {
+                      JSONObject result = new JSONObject();
+                      String cleanIp = targetIp == null ? "" : targetIp.trim();
+                      int targetPort = (port > 0 && port != 3000) ? port : GAME_PORT;
+                      NetInfo ni = detectNetwork();
+
+                      try {
+                          result.put("ip", cleanIp);
+                          result.put("port", targetPort);
+                          result.put("networkType", ni.networkType);
+                      } catch (Exception ignored) {}
+
+                      if (cleanIp.isEmpty()) {
+                          try {
+                              result.put("ok", false);
+                              result.put("sent", 0);
+                              result.put("received", 0);
+                              result.put("avgMs", 0);
+                              result.put("message", "No host selected yet. Tap Scan or enter a Host IP first.");
+                          } catch (Exception ignored) {}
+                          cb.onComplete(result.toString());
+                          return;
+                      }
+
+                      acquireMulticastLock(context);
+                      DatagramSocket ds = null;
+                      int sent = 0;
+                      int received = 0;
+                      long totalMs = 0;
+                      String remoteNetType = "";
+
+                      try {
+                          InetAddress addr = InetAddress.getByName(cleanIp);
+                          ds = new DatagramSocket(0);
+                          ds.setSoTimeout(850);
+                          byte[] buf = new byte[1024];
+
+                          for (int i = 1; i <= 3; i++) {
+                              JSONObject ping = new JSONObject();
+                              ping.put("type", "ping");
+                              ping.put("seq", i);
+                              byte[] pBytes = ping.toString().getBytes(StandardCharsets.UTF_8);
+                              long t0 = System.nanoTime();
+                              ds.send(new DatagramPacket(pBytes, pBytes.length, addr, targetPort));
+                              sent++;
+                              try {
+                                  DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                                  ds.receive(pkt);
+                                  long rttMs = Math.max(1L, (System.nanoTime() - t0) / 1000000L);
+                                  String respTxt = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                                  JSONObject pong = new JSONObject(respTxt);
+                                  if ("pong".equals(pong.optString("type"))) {
+                                      received++;
+                                      totalMs += rttMs;
+                                      remoteNetType = pong.optString("netType", remoteNetType);
+                                  }
+                              } catch (SocketTimeoutException ignored) {}
+                          }
+
+                          if (received > 0) {
+                              int avgMs = (int) Math.round((double) totalMs / received);
+                              result.put("ok", true);
+                              result.put("sent", sent);
+                              result.put("received", received);
+                              result.put("avgMs", avgMs);
+                              result.put("remoteNetType", remoteNetType);
+                              result.put("message", "UDP OK · " + avgMs + " ms ping (" + received + "/" + sent + " replies)");
+                          } else {
+                              result.put("ok", false);
+                              result.put("sent", sent);
+                              result.put("received", 0);
+                              result.put("avgMs", 0);
+                              result.put("message", "No UDP reply from " + cleanIp + ":" + targetPort + ". Router may block peer traffic — try Mobile Hotspot or Wi-Fi Direct.");
+                          }
+                      } catch (Exception e) {
+                          try {
+                              result.put("ok", false);
+                              result.put("sent", sent);
+                              result.put("received", received);
+                              result.put("avgMs", 0);
+                              result.put("message", "Ping failed: " + (e.getMessage() != null ? e.getMessage() : "Unreachable"));
+                          } catch (Exception ignored) {}
+                      } finally {
+                          if (ds != null) {
+                              try { ds.close(); } catch (Exception ignored) {}
+                          }
+                          if (!hostRunning.get() && !peerActive.get()) {
+                              releaseMulticastLock();
+                          }
+                      }
+
+                      cb.onComplete(result.toString());
+                  }, "CarRoxUdpPing");
                   t.setDaemon(true);
                   t.start();
               }
 
-              public static void peerSend(String text) {
-                  if (!peerConnected.get() || text == null) return;
-                  sendMaskedFrame(0x81, text.getBytes(StandardCharsets.UTF_8));
-              }
-
-              private static void sendMaskedFrame(int firstByte, byte[] payload) {
-                  OutputStream out = peerOut;
-                  if (out == null) return;
-                  byte[] mask = new byte[4];
-                  rng.nextBytes(mask);
-                  synchronized (peerWriteLock) {
-                      try {
-                          out.write(firstByte);
-                          if (payload.length < 126) {
-                              out.write(0x80 | payload.length);
-                          } else if (payload.length <= 65535) {
-                              out.write(0x80 | 126);
-                              out.write((payload.length >> 8) & 0xFF);
-                              out.write(payload.length & 0xFF);
-                          } else {
-                              out.write(0x80 | 127);
-                              long len = payload.length;
-                              for (int i = 7; i >= 0; i--) {
-                                  out.write((int) ((len >> (8 * i)) & 0xFF));
-                              }
-                          }
-                          out.write(mask);
-                          byte[] masked = new byte[payload.length];
-                          for (int i = 0; i < payload.length; i++) {
-                              masked[i] = (byte) (payload[i] ^ mask[i % 4]);
-                          }
-                          out.write(masked);
-                          out.flush();
-                      } catch (Exception ignored) {}
-                  }
-              }
-
-              public static void peerDisconnect() {
-                  peerConnected.set(false);
-                  Socket s = peerSocket;
-                  peerSocket = null;
-                  peerOut = null;
-                  if (s != null) {
-                      try { s.close(); } catch (Exception ignored) {}
-                  }
-              }
-
-              public static synchronized String start(Context context) {
-                  JSONObject resp = new JSONObject();
-                  try {
-                      if (running.get() && serverSocket != null && !serverSocket.isClosed()) {
-                          List<String> ips = getLocalIps();
-                          resp.put("ok", true);
-                          resp.put("running", true);
-                          resp.put("port", PORT);
-                          resp.put("ips", new JSONArray(ips));
-                          resp.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
-                          return resp.toString();
-                      }
-
-                      acquireMulticastLock(context);
-                      ServerSocket ss = new ServerSocket();
-                      ss.setReuseAddress(true);
-                      ss.bind(new InetSocketAddress("0.0.0.0", PORT));
-                      serverSocket = ss;
-                      pool = Executors.newCachedThreadPool();
-                      running.set(true);
-
-                      acceptThread = new Thread(() -> {
-                          while (running.get()) {
-                              try {
-                                  Socket clientSock = ss.accept();
-                                  clientSock.setTcpNoDelay(true);
-                                  ExecutorService p = pool;
-                                  if (p != null && !p.isShutdown()) {
-                                      p.execute(() -> handleConnection(clientSock));
-                                  } else {
-                                      clientSock.close();
-                                  }
-                              } catch (IOException e) {
-                                  if (!running.get()) break;
-                              }
-                          }
-                      }, "CarRoxLanAccept");
-                      acceptThread.setDaemon(true);
-                      acceptThread.start();
-
-                      beaconThread = new Thread(CarRoxLanServer::runBeaconLoop, "CarRoxLanBeacon");
-                      beaconThread.setDaemon(true);
-                      beaconThread.start();
-
-                      discoverThread = new Thread(CarRoxLanServer::runDiscoverResponder, "CarRoxLanDiscover");
-                      discoverThread.setDaemon(true);
-                      discoverThread.start();
-
-                      List<String> ips = getLocalIps();
-                      resp.put("ok", true);
-                      resp.put("running", true);
-                      resp.put("port", PORT);
-                      resp.put("ips", new JSONArray(ips));
-                      resp.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
-                  } catch (Exception e) {
-                      stop();
-                      try {
-                          resp.put("ok", false);
-                          resp.put("port", PORT);
-                          resp.put("ips", new JSONArray());
-                          resp.put("primaryIp", "");
-                          resp.put("error", e.getMessage() != null ? e.getMessage() : "Could not bind port 3000");
-                      } catch (Exception ignored) {}
-                  }
-                  return resp.toString();
-              }
-
-              public static synchronized void stop() {
-                  running.set(false);
-                  localHostClient = null;
-                  if (serverSocket != null) {
-                      try { serverSocket.close(); } catch (Exception ignored) {}
-                      serverSocket = null;
-                  }
-                  if (beaconSocket != null) {
-                      try { beaconSocket.close(); } catch (Exception ignored) {}
-                      beaconSocket = null;
-                  }
-                  if (discoverListenSocket != null) {
-                      try { discoverListenSocket.close(); } catch (Exception ignored) {}
-                      discoverListenSocket = null;
-                  }
-                  if (pool != null) {
-                      try { pool.shutdownNow(); } catch (Exception ignored) {}
-                      pool = null;
-                  }
-                  synchronized (roomLock) {
-                      for (Map<String, Client> room : rooms.values()) {
-                          for (Client c : room.values()) {
-                              if (c.socket != null) {
-                                  try { c.socket.close(); } catch (Exception ignored) {}
-                              }
-                          }
-                      }
-                      rooms.clear();
-                      roomHosts.clear();
-                      roomOpenFlags.clear();
-                  }
-                  releaseMulticastLock();
-              }
-
+              // =========================================================================
+              // MULTI-INTERFACE DISCOVERY (Wi-Fi Router + Mobile Hotspot + Wi-Fi Direct)
+              // =========================================================================
               public static String getLanInfoJson() {
                   JSONObject out = new JSONObject();
                   try {
-                      List<String> ips = getLocalIps();
-                      out.put("running", running.get());
-                      out.put("port", PORT);
-                      out.put("ips", new JSONArray(ips));
-                      out.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
+                      NetInfo ni = detectNetwork();
+                      out.put("running", hostRunning.get());
+                      out.put("port", GAME_PORT);
+                      out.put("ips", new JSONArray(ni.ips));
+                      out.put("primaryIp", ni.primaryIp);
+                      out.put("networkType", ni.networkType);
                       out.put("rooms", buildRoomSummaries());
                   } catch (Exception ignored) {}
                   return out.toString();
@@ -629,20 +793,19 @@ jobs:
               }
 
               private static void runBeaconLoop() {
+                  DatagramSocket ds = null;
                   try {
-                      DatagramSocket ds = new DatagramSocket();
+                      ds = new DatagramSocket(0);
                       ds.setBroadcast(true);
-                      beaconSocket = ds;
-                      while (running.get()) {
+                      while (hostRunning.get()) {
                           JSONArray summaries = buildRoomSummaries();
-                          List<String> ips = getLocalIps();
-                          if (summaries.length() > 0 && !ips.isEmpty()) {
-                              String primaryIp = ips.get(0);
-                              List<InetAddress> targets = getBroadcastTargets(ips);
+                          NetInfo ni = detectNetwork();
+                          if (summaries.length() > 0 && !ni.ips.isEmpty()) {
+                              List<InetAddress> targets = getDiscoveryTargets(ni.ips);
                               for (int i = 0; i < summaries.length(); i++) {
                                   JSONObject s = summaries.optJSONObject(i);
                                   if (s == null) continue;
-                                  byte[] data = makeBeaconBytes(primaryIp, s);
+                                  byte[] data = makeBeaconBytes(ni.primaryIp, ni.networkType, s);
                                   for (InetAddress target : targets) {
                                       try {
                                           ds.send(new DatagramPacket(data, data.length, target, DISCOVERY_PORT));
@@ -652,7 +815,12 @@ jobs:
                           }
                           Thread.sleep(1100);
                       }
-                  } catch (Exception ignored) {}
+                  } catch (Exception ignored) {
+                  } finally {
+                      if (ds != null) {
+                          try { ds.close(); } catch (Exception ignored) {}
+                      }
+                  }
               }
 
               private static void runDiscoverResponder() {
@@ -660,21 +828,21 @@ jobs:
                       DatagramSocket ds = new DatagramSocket(null);
                       ds.setReuseAddress(true);
                       ds.setBroadcast(true);
-                      ds.bind(new InetSocketAddress(DISCOVERY_PORT));
-                      discoverListenSocket = ds;
+                      ds.bind(new InetSocketAddress("0.0.0.0", DISCOVERY_PORT));
+                      discoverySocket = ds;
                       byte[] buf = new byte[512];
-                      while (running.get()) {
+                      while (hostRunning.get()) {
                           DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                           ds.receive(pkt);
                           String txt = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8).trim();
                           if (!DISCOVER_PING.equals(txt)) continue;
                           JSONArray summaries = buildRoomSummaries();
-                          List<String> ips = getLocalIps();
-                          String primaryIp = ips.isEmpty() ? "127.0.0.1" : ips.get(0);
+                          NetInfo ni = detectNetwork();
+                          String advertiseIp = ni.primaryIp;
                           for (int i = 0; i < summaries.length(); i++) {
                               JSONObject s = summaries.optJSONObject(i);
                               if (s == null) continue;
-                              byte[] data = makeBeaconBytes(primaryIp, s);
+                              byte[] data = makeBeaconBytes(advertiseIp, ni.networkType, s);
                               try {
                                   ds.send(new DatagramPacket(data, data.length, pkt.getAddress(), pkt.getPort()));
                               } catch (Exception ignored) {}
@@ -683,12 +851,14 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
-              private static byte[] makeBeaconBytes(String primaryIp, JSONObject summary) {
+              private static byte[] makeBeaconBytes(String primaryIp, String netType, JSONObject summary) {
                   JSONObject beacon = new JSONObject();
                   try {
                       beacon.put("app", "car-rox");
+                      beacon.put("proto", "udp");
                       beacon.put("ip", primaryIp);
-                      beacon.put("port", PORT);
+                      beacon.put("port", GAME_PORT);
+                      beacon.put("netType", netType);
                       beacon.put("room", summary.optString("room", "OPEN"));
                       beacon.put("hostName", summary.optString("hostName", "Host"));
                       beacon.put("count", summary.optInt("count", 1));
@@ -702,12 +872,21 @@ jobs:
                       String txt = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
                       JSONObject obj = new JSONObject(txt);
                       if (!"car-rox".equals(obj.optString("app"))) return;
-                      String ip = obj.optString("ip", "").trim();
-                      if (ip.isEmpty() && pkt.getAddress() != null) {
-                          ip = pkt.getAddress().getHostAddress();
+
+                      // Always trust the real reachable UDP packet source address first!
+                      String ip = "";
+                      if (pkt.getAddress() != null) {
+                          String src = pkt.getAddress().getHostAddress();
+                          if (src != null && !src.isEmpty() && !src.startsWith("127.")) {
+                              ip = src;
+                          }
                       }
-                      if (ip == null || ip.isEmpty()) return;
-                      int port = obj.optInt("port", PORT);
+                      if (ip.isEmpty()) {
+                          ip = obj.optString("ip", "").trim();
+                      }
+                      if (ip.isEmpty()) return;
+
+                      int port = obj.optInt("port", GAME_PORT);
                       String room = sanitizeRoom(obj.optString("room", "OPEN"));
                       JSONObject entry = new JSONObject();
                       entry.put("ip", ip);
@@ -716,30 +895,32 @@ jobs:
                       entry.put("hostName", obj.optString("hostName", "Host"));
                       entry.put("count", obj.optInt("count", 1));
                       entry.put("open", obj.optBoolean("open", "OPEN".equals(room)));
+                      entry.put("netType", obj.optString("netType", "Wi-Fi"));
+                      entry.put("proto", obj.optString("proto", "udp"));
                       found.put(ip + ":" + room, entry);
                   } catch (Exception ignored) {}
               }
 
-              public static void scanAsync(Context context, ScanCallback callback) {
+              public static void scanAsync(Context context, StringCallback callback) {
                   Thread t = new Thread(() -> {
                       Map<String, JSONObject> found = new LinkedHashMap<>();
                       acquireMulticastLock(context);
-                      List<String> localIps = getLocalIps();
+                      NetInfo ni = detectNetwork();
+                      List<InetAddress> targets = getDiscoveryTargets(ni.ips);
 
-                      // 1. Active UDP discovery ping on ephemeral port (City Racing 3D style — instant reply, zero port conflicts!)
+                      // 1. Active UDP discovery ping to broadcasts + Hotspot (43.1) + Wi-Fi Direct (49.1) + subnet .1
                       DatagramSocket pingSock = null;
                       try {
                           pingSock = new DatagramSocket(0);
                           pingSock.setBroadcast(true);
-                          pingSock.setSoTimeout(300);
+                          pingSock.setSoTimeout(260);
                           byte[] pingBytes = DISCOVER_PING.getBytes(StandardCharsets.UTF_8);
-                          List<InetAddress> targets = getBroadcastTargets(localIps);
                           for (InetAddress target : targets) {
                               try {
                                   pingSock.send(new DatagramPacket(pingBytes, pingBytes.length, target, DISCOVERY_PORT));
                               } catch (Exception ignored) {}
                           }
-                          long end = System.currentTimeMillis() + 900;
+                          long end = System.currentTimeMillis() + 950;
                           byte[] buf = new byte[2048];
                           while (System.currentTimeMillis() < end) {
                               try {
@@ -756,15 +937,15 @@ jobs:
                           }
                       }
 
-                      // 2. Passive UDP broadcast listen on port 3001 (if not already bound by host responder)
-                      if (!running.get()) {
+                      // 2. Passive listen on discovery port 41235 for periodic beacons
+                      if (!hostRunning.get()) {
                           DatagramSocket ds = null;
                           try {
                               ds = new DatagramSocket(null);
                               ds.setReuseAddress(true);
                               ds.setBroadcast(true);
-                              ds.bind(new InetSocketAddress(DISCOVERY_PORT));
-                              ds.setSoTimeout(350);
+                              ds.bind(new InetSocketAddress("0.0.0.0", DISCOVERY_PORT));
+                              ds.setSoTimeout(320);
                               long end = System.currentTimeMillis() + 900;
                               byte[] buf = new byte[2048];
                               while (System.currentTimeMillis() < end) {
@@ -783,55 +964,8 @@ jobs:
                           }
                       }
 
-                      // 3. Hotspot gateway (.1) HTTP probe fallback in case AP mode suppresses UDP broadcast
-                      Set<String> probeIps = new LinkedHashSet<>();
-                      for (String ip : localIps) {
-                          int lastDot = ip.lastIndexOf('.');
-                          if (lastDot > 0) {
-                              probeIps.add(ip.substring(0, lastDot + 1) + "1");
-                          }
-                      }
-                      probeIps.add("192.168.43.1");
-                      for (String probeIp : probeIps) {
-                          if (localIps.contains(probeIp) && !running.get()) continue;
-                          try {
-                              URL url = new URL("http://" + probeIp + ":" + PORT + "/api/lan-info");
-                              HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                              conn.setConnectTimeout(450);
-                              conn.setReadTimeout(450);
-                              conn.setRequestMethod("GET");
-                              if (conn.getResponseCode() == 200) {
-                                  InputStream is = conn.getInputStream();
-                                  ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                                  byte[] tmp = new byte[1024];
-                                  int n;
-                                  while ((n = is.read(tmp)) != -1) bos.write(tmp, 0, n);
-                                  is.close();
-                                  JSONObject info = new JSONObject(bos.toString("UTF-8"));
-                                  JSONArray rms = info.optJSONArray("rooms");
-                                  if (rms != null) {
-                                      for (int i = 0; i < rms.length(); i++) {
-                                          JSONObject r = rms.optJSONObject(i);
-                                          if (r == null) continue;
-                                          String room = sanitizeRoom(r.optString("room", "OPEN"));
-                                          JSONObject entry = new JSONObject();
-                                          entry.put("ip", probeIp);
-                                          entry.put("port", info.optInt("port", PORT));
-                                          entry.put("room", room);
-                                          entry.put("hostName", r.optString("hostName", "Host"));
-                                          entry.put("count", r.optInt("count", 1));
-                                          entry.put("open", r.optBoolean("open", "OPEN".equals(room)));
-                                          found.put(probeIp + ":" + room, entry);
-                                      }
-                                  }
-                              }
-                              conn.disconnect();
-                          } catch (Exception ignored) {}
-                      }
-
-                      // 4. Include local phone's own hosted rooms if running
-                      if (running.get() && !localIps.isEmpty()) {
-                          String selfIp = localIps.get(0);
+                      // 3. Include self-hosted room if this phone is hosting
+                      if (hostRunning.get() && !ni.primaryIp.isEmpty()) {
                           JSONArray selfRooms = buildRoomSummaries();
                           for (int i = 0; i < selfRooms.length(); i++) {
                               JSONObject r = selfRooms.optJSONObject(i);
@@ -839,152 +973,35 @@ jobs:
                               String room = sanitizeRoom(r.optString("room", "OPEN"));
                               try {
                                   JSONObject entry = new JSONObject();
-                                  entry.put("ip", selfIp);
-                                  entry.put("port", PORT);
+                                  entry.put("ip", ni.primaryIp);
+                                  entry.put("port", GAME_PORT);
                                   entry.put("room", room);
                                   entry.put("hostName", r.optString("hostName", "You"));
                                   entry.put("count", r.optInt("count", 1));
                                   entry.put("open", r.optBoolean("open", "OPEN".equals(room)));
-                                  found.put(selfIp + ":" + room, entry);
+                                  entry.put("netType", ni.networkType);
+                                  entry.put("proto", "udp");
+                                  found.put(ni.primaryIp + ":" + room, entry);
                               } catch (Exception ignored) {}
                           }
+                      }
+
+                      if (!hostRunning.get() && !peerActive.get()) {
+                          releaseMulticastLock();
                       }
 
                       JSONArray arr = new JSONArray();
                       for (JSONObject item : found.values()) arr.put(item);
                       callback.onComplete(arr.toString());
-                  }, "CarRoxLanScan");
+                  }, "CarRoxUdpScan");
                   t.setDaemon(true);
                   t.start();
               }
 
-              private static void handleConnection(Socket socket) {
-                  Client client = null;
-                  try {
-                      socket.setSoTimeout(30000);
-                      BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
-                      OutputStream out = socket.getOutputStream();
-
-                      String requestLine = readHttpLine(in);
-                      if (requestLine == null || requestLine.isEmpty()) return;
-                      String[] parts = requestLine.split(" ");
-                      String method = parts.length > 0 ? parts[0].toUpperCase(Locale.US) : "GET";
-                      String rawPath = parts.length > 1 ? parts[1] : "/";
-                      int qIdx = rawPath.indexOf('?');
-                      String path = qIdx >= 0 ? rawPath.substring(0, qIdx) : rawPath;
-
-                      Map<String, String> headers = new HashMap<>();
-                      String line;
-                      while ((line = readHttpLine(in)) != null && !line.isEmpty()) {
-                          int colon = line.indexOf(':');
-                          if (colon > 0) {
-                              headers.put(
-                                  line.substring(0, colon).trim().toLowerCase(Locale.US),
-                                  line.substring(colon + 1).trim()
-                              );
-                          }
-                      }
-
-                      if ("/api/lan-info".equals(path)) {
-                          if ("OPTIONS".equals(method)) {
-                              String resp = "HTTP/1.1 204 No Content\r\n"
-                                  + "Access-Control-Allow-Origin: *\r\n"
-                                  + "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
-                                  + "Connection: close\r\n\r\n";
-                              out.write(resp.getBytes(StandardCharsets.UTF_8));
-                              out.flush();
-                              return;
-                          }
-                          byte[] body = getLanInfoJson().getBytes(StandardCharsets.UTF_8);
-                          String resp = "HTTP/1.1 200 OK\r\n"
-                              + "Content-Type: application/json\r\n"
-                              + "Access-Control-Allow-Origin: *\r\n"
-                              + "Content-Length: " + body.length + "\r\n"
-                              + "Connection: close\r\n\r\n";
-                          out.write(resp.getBytes(StandardCharsets.UTF_8));
-                          out.write(body);
-                          out.flush();
-                          return;
-                      }
-
-                      String upgrade = headers.get("upgrade");
-                      String wsKey = headers.get("sec-websocket-key");
-                      if (!"/ws".equals(path) || upgrade == null || !"websocket".equalsIgnoreCase(upgrade) || wsKey == null) {
-                          String resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nCar-Rox LAN Host Running";
-                          out.write(resp.getBytes(StandardCharsets.UTF_8));
-                          out.flush();
-                          return;
-                      }
-
-                      String accept = Base64.encodeToString(
-                          MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).getBytes(StandardCharsets.UTF_8)),
-                          Base64.NO_WRAP
-                      );
-                      String handshake = "HTTP/1.1 101 Switching Protocols\r\n"
-                          + "Upgrade: websocket\r\n"
-                          + "Connection: Upgrade\r\n"
-                          + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-                      out.write(handshake.getBytes(StandardCharsets.UTF_8));
-                      out.flush();
-
-                      socket.setSoTimeout(0);
-                      client = new Client("p" + nextClientId.getAndIncrement() + "_" + Integer.toHexString((int) (System.nanoTime() & 0xFFFF)), socket, out, false);
-                      DataInputStream din = new DataInputStream(in);
-                      ByteArrayOutputStream fragBuf = new ByteArrayOutputStream();
-                      int fragOpcode = 0;
-
-                      while (running.get() && !socket.isClosed()) {
-                          int b1 = din.read();
-                          if (b1 == -1) break;
-                          int b2 = din.read();
-                          if (b2 == -1) break;
-
-                          boolean fin = (b1 & 0x80) != 0;
-                          int opcode = b1 & 0x0F;
-                          boolean masked = (b2 & 0x80) != 0;
-                          long len = b2 & 0x7F;
-                          if (len == 126) len = din.readUnsignedShort();
-                          else if (len == 127) len = din.readLong();
-                          if (len < 0 || len > 1024 * 1024) break;
-
-                          byte[] mask = new byte[4];
-                          if (masked) din.readFully(mask);
-                          byte[] payload = new byte[(int) len];
-                          if (len > 0) din.readFully(payload);
-                          if (masked) {
-                              for (int i = 0; i < payload.length; i++) {
-                                  payload[i] = (byte) (payload[i] ^ mask[i % 4]);
-                              }
-                          }
-
-                          if (opcode == 0x8) {
-                              break;
-                          } else if (opcode == 0x9) {
-                              client.sendPong(payload);
-                          } else if (opcode == 0x1 || opcode == 0x0) {
-                              if (opcode == 0x1) {
-                                  fragBuf.reset();
-                                  fragOpcode = 0x1;
-                              }
-                              if (fragOpcode == 0x1) {
-                                  fragBuf.write(payload);
-                                  if (fin) {
-                                      String msgStr = fragBuf.toString("UTF-8");
-                                      fragBuf.reset();
-                                      fragOpcode = 0;
-                                      handleMessage(client, msgStr);
-                                  }
-                              }
-                          }
-                      }
-                  } catch (Exception ignored) {
-                  } finally {
-                      if (client != null) removeClient(client);
-                      try { socket.close(); } catch (Exception ignored) {}
-                  }
-              }
-
-              private static void handleMessage(Client client, String raw) {
+              // =========================================================================
+              // SHARED ROOM MESSAGE HANDLER
+              // =========================================================================
+              private static void handleMessage(Client client, String raw, InetAddress addr, int port) {
                   JSONObject msg;
                   try {
                       msg = new JSONObject(raw);
@@ -992,13 +1009,24 @@ jobs:
                       return;
                   }
                   String type = msg.optString("type", "");
+
+                  if ("heartbeat".equals(type)) {
+                      client.sendText("{\"type\":\"heartbeat_ack\"}");
+                      return;
+                  }
+
                   if ("host".equals(type) || "join".equals(type)) {
-                      if (client.room != null) removeClient(client);
                       boolean isHosting = "host".equals(type);
                       boolean reqOpen = msg.optBoolean("open", false);
                       String roomId = sanitizeRoom(reqOpen ? "OPEN" : msg.optString("room", "OPEN"));
                       boolean isOpenRoom = "OPEN".equals(roomId) || reqOpen;
 
+                      // If switching rooms, leave old room first
+                      if (client.room != null && !client.room.equals(roomId)) {
+                          removeClient(client);
+                      }
+
+                      boolean wasAlreadyInRoom = roomId.equals(client.room);
                       JSONArray existingPlayers = new JSONArray();
                       String hostId;
                       synchronized (roomLock) {
@@ -1014,14 +1042,15 @@ jobs:
                               return;
                           }
                           client.room = roomId;
-                          client.name = sanitizeName(msg.optString("name", "Driver"));
-                          client.vehicleId = sanitizeVehicle(msg.optString("vehicleId", "coupe"));
-                          client.paintHex = sanitizeHex(msg.optString("paintHex", "#e13b2f"));
-                          client.x = safeNum(msg.optDouble("x", 154), 154, 2000);
-                          client.y = safeNum(msg.optDouble("y", 0.7), 0.7, 200);
-                          client.z = safeNum(msg.optDouble("z", 72), 72, 2000);
-                          client.yaw = safeNum(msg.optDouble("yaw", 0), 0, 100);
+                          client.name = sanitizeName(msg.optString("name", client.name));
+                          client.vehicleId = sanitizeVehicle(msg.optString("vehicleId", client.vehicleId));
+                          client.paintHex = sanitizeHex(msg.optString("paintHex", client.paintHex));
+                          client.x = safeNum(msg.optDouble("x", client.x), client.x, 2000);
+                          client.y = safeNum(msg.optDouble("y", client.y), client.y, 200);
+                          client.z = safeNum(msg.optDouble("z", client.z), client.z, 2000);
+                          client.yaw = safeNum(msg.optDouble("yaw", client.yaw), client.yaw, 100);
                           client.ts = System.currentTimeMillis();
+                          client.lastSeenMs = client.ts;
 
                           if (room == null) {
                               room = new ConcurrentHashMap<>();
@@ -1041,6 +1070,7 @@ jobs:
                           }
                       }
 
+                      // Always re-send welcome on duplicate join retry so packet loss never stalls joiners
                       JSONObject welcome = new JSONObject();
                       try {
                           welcome.put("type", "welcome");
@@ -1053,12 +1083,14 @@ jobs:
                       } catch (Exception ignored) {}
                       client.sendText(welcome.toString());
 
-                      JSONObject joined = new JSONObject();
-                      try {
-                          joined.put("type", "player:joined");
-                          joined.put("player", client.toPlayerJson(client.id.equals(hostId)));
-                      } catch (Exception ignored) {}
-                      broadcast(roomId, joined.toString(), client.id);
+                      if (!wasAlreadyInRoom) {
+                          JSONObject joined = new JSONObject();
+                          try {
+                              joined.put("type", "player:joined");
+                              joined.put("player", client.toPlayerJson(client.id.equals(hostId)));
+                          } catch (Exception ignored) {}
+                          broadcast(roomId, joined.toString(), client.id);
+                      }
                       return;
                   }
 
@@ -1078,6 +1110,9 @@ jobs:
                       client.reversing = msg.optBoolean("reversing", false);
                       client.headlights = msg.optBoolean("headlights", false);
                       client.wheelSpin = safeNum(msg.optDouble("wheelSpin", 0), 0, 1000000);
+                      if (msg.has("name")) client.name = sanitizeName(msg.optString("name", client.name));
+                      if (msg.has("vehicleId")) client.vehicleId = sanitizeVehicle(msg.optString("vehicleId", client.vehicleId));
+                      if (msg.has("paintHex")) client.paintHex = sanitizeHex(msg.optString("paintHex", client.paintHex));
                       client.ts = System.currentTimeMillis();
 
                       JSONObject st = new JSONObject();
@@ -1157,26 +1192,13 @@ jobs:
                   broadcast(roomId, left.toString(), client.id);
               }
 
-              private static String readHttpLine(InputStream in) throws IOException {
-                  ByteArrayOutputStream buf = new ByteArrayOutputStream();
-                  int c;
-                  while ((c = in.read()) != -1) {
-                      if (c == '\r') continue;
-                      if (c == '\n') break;
-                      buf.write(c);
-                      if (buf.size() > 8192) break;
-                  }
-                  if (c == -1 && buf.size() == 0) return null;
-                  return buf.toString("UTF-8");
-              }
-
               private static void acquireMulticastLock(Context context) {
                   if (context == null) return;
                   try {
                       if (multicastLock == null) {
                           WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                           if (wm != null) {
-                              multicastLock = wm.createMulticastLock("CarRoxLan");
+                              multicastLock = wm.createMulticastLock("CarRoxLanUdp");
                               multicastLock.setReferenceCounted(false);
                           }
                       }
@@ -1194,37 +1216,56 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
-              private static List<String> getLocalIps() {
-                  List<String> preferred = new ArrayList<>();
-                  List<String> fallback = new ArrayList<>();
+              private static NetInfo detectNetwork() {
+                  NetInfo info = new NetInfo();
+                  String chosenType = "Offline";
+                  int bestScore = -1;
                   try {
                       Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
-                      if (nics == null) return preferred;
-                      for (NetworkInterface nic : Collections.list(nics)) {
-                          if (!nic.isUp() || nic.isLoopback()) continue;
-                          String n = nic.getName() != null ? nic.getName().toLowerCase(Locale.US) : "";
-                          if (n.contains("rmnet") || n.contains("ccmni") || n.contains("tun") || n.contains("ppp") || n.contains("dummy")) {
-                              continue;
-                          }
-                          boolean isWifiOrAp = n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || n.startsWith("p2p") || n.startsWith("eth");
-                          for (InetAddress addr : Collections.list(nic.getInetAddresses())) {
-                              if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                      if (nics != null) {
+                          for (NetworkInterface nic : Collections.list(nics)) {
+                              if (!nic.isUp() || nic.isLoopback()) continue;
+                              String n = nic.getName() != null ? nic.getName().toLowerCase(Locale.US) : "";
+                              if (n.contains("rmnet") || n.contains("ccmni") || n.contains("tun") || n.contains("ppp") || n.contains("dummy")) {
+                                  continue;
+                              }
+                              for (InetAddress addr : Collections.list(nic.getInetAddresses())) {
+                                  if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress()) continue;
                                   String ip = addr.getHostAddress();
-                                  if (ip == null) continue;
-                                  if (isWifiOrAp || ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
-                                      if (!preferred.contains(ip)) preferred.add(ip);
-                                  } else {
-                                      if (!fallback.contains(ip)) fallback.add(ip);
+                                  if (ip == null || ip.isEmpty()) continue;
+
+                                  int score = 1;
+                                  String type = "LAN";
+                                  if (n.startsWith("p2p") || ip.startsWith("192.168.49.")) {
+                                      score = 4;
+                                      type = "Wi-Fi Direct";
+                                  } else if (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")) {
+                                      score = 3;
+                                      type = "Hotspot";
+                                  } else if (n.startsWith("wlan") || n.startsWith("eth") || ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                                      score = 2;
+                                      type = "Wi-Fi";
+                                  }
+
+                                  if (!info.ips.contains(ip)) {
+                                      if (score >= bestScore) {
+                                          info.ips.add(0, ip);
+                                          info.primaryIp = ip;
+                                          chosenType = type;
+                                          bestScore = score;
+                                      } else {
+                                          info.ips.add(ip);
+                                      }
                                   }
                               }
                           }
                       }
                   } catch (Exception ignored) {}
-                  preferred.addAll(fallback);
-                  return preferred;
+                  info.networkType = info.primaryIp.isEmpty() ? "Offline" : chosenType;
+                  return info;
               }
 
-              private static List<InetAddress> getBroadcastTargets(List<String> localIps) {
+              private static List<InetAddress> getDiscoveryTargets(List<String> localIps) {
                   Set<String> addrStrings = new LinkedHashSet<>();
                   addrStrings.add("255.255.255.255");
                   try {
@@ -1232,6 +1273,8 @@ jobs:
                       if (nics != null) {
                           for (NetworkInterface nic : Collections.list(nics)) {
                               if (!nic.isUp() || nic.isLoopback()) continue;
+                              String n = nic.getName() != null ? nic.getName().toLowerCase(Locale.US) : "";
+                              if (n.contains("rmnet") || n.contains("ccmni") || n.contains("tun")) continue;
                               for (InterfaceAddress ia : nic.getInterfaceAddresses()) {
                                   InetAddress b = ia.getBroadcast();
                                   if (b instanceof Inet4Address && b.getHostAddress() != null) {
@@ -1244,9 +1287,16 @@ jobs:
                   for (String ip : localIps) {
                       int lastDot = ip.lastIndexOf('.');
                       if (lastDot > 0) {
-                          addrStrings.add(ip.substring(0, lastDot + 1) + "255");
+                          String prefix = ip.substring(0, lastDot + 1);
+                          addrStrings.add(prefix + "255");
+                          addrStrings.add(prefix + "1");
                       }
                   }
+                  // Always probe Android Hotspot and Wi-Fi Direct group-owner defaults
+                  addrStrings.add("192.168.43.1");
+                  addrStrings.add("192.168.43.255");
+                  addrStrings.add("192.168.49.1");
+                  addrStrings.add("192.168.49.255");
                   List<InetAddress> out = new ArrayList<>();
                   for (String s : addrStrings) {
                       try { out.add(InetAddress.getByName(s)); } catch (Exception ignored) {}
@@ -1322,11 +1372,11 @@ jobs:
           import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
-              private void deliverJsEvent(final String jsonMessage) {
+              private void deliverJsCallback(final String callbackName, final String jsonPayload) {
                   runOnUiThread(() -> {
                       if (MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
-                          String safe = JSONObject.quote(jsonMessage);
-                          String js = "if (window.__carRoxLanNativeEvent) window.__carRoxLanNativeEvent(" + safe + ");";
+                          String safe = JSONObject.quote(jsonPayload);
+                          String js = "if (window." + callbackName + ") window." + callbackName + "(" + safe + ");";
                           MainActivity.this.bridge.getWebView().evaluateJavascript(js, null);
                       }
                   });
@@ -1335,9 +1385,9 @@ jobs:
               public class CarRoxNativeBridge {
                   @JavascriptInterface
                   public void exitApp() {
+                      CarRoxLanServer.peerDisconnect();
+                      CarRoxLanServer.hostDisconnect();
                       runOnUiThread(() -> {
-                          CarRoxLanServer.peerDisconnect();
-                          CarRoxLanServer.hostDisconnect();
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                               finishAndRemoveTask();
                           } else {
@@ -1373,7 +1423,7 @@ jobs:
 
                   @JavascriptInterface
                   public void peerConnect(final String hostAddress, final int port, final String joinJson) {
-                      CarRoxLanServer.peerConnect(hostAddress, port, joinJson);
+                      CarRoxLanServer.peerConnect(MainActivity.this, hostAddress, port, joinJson);
                   }
 
                   @JavascriptInterface
@@ -1395,13 +1445,15 @@ jobs:
                   public void scanLanHosts(final String callbackName) {
                       if (callbackName == null || !callbackName.matches("^[a-zA-Z0-9_]+$")) return;
                       CarRoxLanServer.scanAsync(MainActivity.this, (jsonArrayStr) -> {
-                          runOnUiThread(() -> {
-                              if (MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
-                                  String safe = JSONObject.quote(jsonArrayStr);
-                                  String js = "if (window." + callbackName + ") window." + callbackName + "(" + safe + ");";
-                                  MainActivity.this.bridge.getWebView().evaluateJavascript(js, null);
-                              }
-                          });
+                          deliverJsCallback(callbackName, jsonArrayStr);
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void testLanConnection(final String targetIp, final int port, final String callbackName) {
+                      if (callbackName == null || !callbackName.matches("^[a-zA-Z0-9_]+$")) return;
+                      CarRoxLanServer.testConnectionAsync(MainActivity.this, targetIp, port, (jsonStr) -> {
+                          deliverJsCallback(callbackName, jsonStr);
                       });
                   }
               }
@@ -1414,7 +1466,7 @@ jobs:
                       getWindow().getAttributes().layoutInDisplayCutoutMode =
                           WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                   }
-                  CarRoxLanServer.setEventListener(this::deliverJsEvent);
+                  CarRoxLanServer.setEventListener((msg) -> deliverJsCallback("__carRoxLanNativeEvent", msg));
                   if (this.bridge != null && this.bridge.getWebView() != null) {
                       this.bridge.getWebView().addJavascriptInterface(new CarRoxNativeBridge(), "CarRoxNative");
                   }

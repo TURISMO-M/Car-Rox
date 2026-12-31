@@ -7,6 +7,7 @@ import type {
 } from './types';
 
 export const OPEN_ROOM_CODE = 'OPEN';
+export const UDP_GAME_PORT = 41234;
 export const DEFAULT_ONLINE_RELAY_URL =
   'wss://ais-pre-34nigp4xqrr6in5u2rsyqw-1002596861071.asia-southeast1.run.app';
 
@@ -17,6 +18,20 @@ export interface DiscoveredLanRoom {
   hostName: string;
   count: number;
   open: boolean;
+  netType?: string;
+  proto?: string;
+}
+
+export interface LanPingTestResult {
+  ok: boolean;
+  ip: string;
+  port: number;
+  sent: number;
+  received: number;
+  avgMs: number;
+  networkType?: string;
+  remoteNetType?: string;
+  message: string;
 }
 
 interface CarRoxNativeApi {
@@ -31,12 +46,25 @@ interface CarRoxNativeApi {
   peerDisconnect?: () => void;
   getLanInfo?: () => string;
   scanLanHosts?: (callbackName: string) => void;
+  testLanConnection?: (targetIp: string, port: number, callbackName: string) => void;
 }
 
 function getNativeBridge(): CarRoxNativeApi | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as { CarRoxNative?: CarRoxNativeApi };
   return win.CarRoxNative ?? null;
+}
+
+function getClientKey(): string {
+  try {
+    const existing = window.localStorage.getItem('carrox_client_key');
+    if (existing) return existing;
+    const created = `ck_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    window.localStorage.setItem('carrox_client_key', created);
+    return created;
+  } catch {
+    return `ck_${Math.random().toString(36).slice(2, 10)}`;
+  }
 }
 
 export function isElectronFileApp(): boolean {
@@ -73,7 +101,10 @@ export function generateRoomCode(): string {
   return out;
 }
 
-function parseHostAndPort(rawHost: string): { host: string; port: number } {
+export function parseHostAndPort(rawHost: string, defaultPort = UDP_GAME_PORT): {
+  host: string;
+  port: number;
+} {
   let clean = rawHost.trim();
   clean = clean.replace(/^wss?:\/\//i, '').replace(/^https?:\/\//i, '');
   clean = clean.split('/')[0];
@@ -81,32 +112,9 @@ function parseHostAndPort(rawHost: string): { host: string; port: number } {
   if (colon > 0) {
     const h = clean.slice(0, colon);
     const p = Number(clean.slice(colon + 1));
-    return { host: h, port: Number.isFinite(p) && p > 0 ? p : 3000 };
+    return { host: h, port: Number.isFinite(p) && p > 0 ? p : defaultPort };
   }
-  return { host: clean, port: 3000 };
-}
-
-export function startNativeAndroidLanServer(): {
-  ok: boolean;
-  port: number;
-  ips: string[];
-  primaryIp: string;
-  error?: string;
-} | null {
-  const bridge = getNativeBridge();
-  if (!bridge?.startLanServer) return null;
-  try {
-    const raw = bridge.startLanServer();
-    return JSON.parse(raw);
-  } catch (err) {
-    return {
-      ok: false,
-      port: 3000,
-      ips: [],
-      primaryIp: '',
-      error: err instanceof Error ? err.message : 'Failed to start phone server',
-    };
-  }
+  return { host: clean, port: defaultPort };
 }
 
 export function getNativeAndroidLanInfo(): {
@@ -114,6 +122,7 @@ export function getNativeAndroidLanInfo(): {
   port: number;
   ips: string[];
   primaryIp: string;
+  networkType?: string;
   rooms: { room: string; count: number; hostName?: string; open?: boolean }[];
 } | null {
   const bridge = getNativeBridge();
@@ -154,6 +163,78 @@ export function scanNativeLanHosts(timeoutMs = 3000): Promise<DiscoveredLanRoom[
       bridge.scanLanHosts!(cbName);
     } catch {
       finish([]);
+    }
+  });
+}
+
+export function testNativeLanConnection(
+  rawHost: string,
+  timeoutMs = 3800,
+): Promise<LanPingTestResult> {
+  const bridge = getNativeBridge();
+  const { host, port } = parseHostAndPort(rawHost, UDP_GAME_PORT);
+  if (!bridge?.testLanConnection) {
+    return Promise.resolve({
+      ok: false,
+      ip: host,
+      port,
+      sent: 0,
+      received: 0,
+      avgMs: 0,
+      message: 'UDP ping test is available in the Android app build.',
+    });
+  }
+  return new Promise((resolve) => {
+    const cbName = `__carRoxPing_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const win = window as unknown as Record<string, unknown>;
+    let done = false;
+    const finish = (res: LanPingTestResult) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      delete win[cbName];
+      resolve(res);
+    };
+    const timer = window.setTimeout(
+      () =>
+        finish({
+          ok: false,
+          ip: host,
+          port,
+          sent: 3,
+          received: 0,
+          avgMs: 0,
+          message: `Ping timed out reaching ${host}:${port}.`,
+        }),
+      timeoutMs,
+    );
+    win[cbName] = (jsonStr: string) => {
+      try {
+        finish(JSON.parse(jsonStr) as LanPingTestResult);
+      } catch {
+        finish({
+          ok: false,
+          ip: host,
+          port,
+          sent: 0,
+          received: 0,
+          avgMs: 0,
+          message: 'Could not read ping response.',
+        });
+      }
+    };
+    try {
+      bridge.testLanConnection!(host, port, cbName);
+    } catch {
+      finish({
+        ok: false,
+        ip: host,
+        port,
+        sent: 0,
+        received: 0,
+        avgMs: 0,
+        message: 'Could not run UDP ping test.',
+      });
     }
   });
 }
@@ -269,6 +350,8 @@ export class LanMultiplayerClient {
   private connectTimer = 0;
   private reconnectTimer = 0;
   private lastSendTime = 0;
+  private sendCount = 0;
+  private clientKey = getClientKey();
   private summaries = new Map<string, LanPlayerSummary>();
 
   constructor(callbacks: LanCallbacks) {
@@ -294,6 +377,7 @@ export class LanMultiplayerClient {
     this.manualDisconnect = false;
     this.fatalError = false;
     this.everConnected = false;
+    this.sendCount = 0;
     this.currentOptions = { ...options };
     this.openConnection();
   }
@@ -318,7 +402,7 @@ export class LanMultiplayerClient {
         this.fatalError = true;
         this.manualDisconnect = true;
         this.transport = 'none';
-        this.setStatus('error', msg.message || 'Could not reach host.');
+        this.setStatus('error', msg.message || 'Could not reach host over UDP.');
         this.cb.onSelfId(null, '');
         return;
       }
@@ -342,6 +426,7 @@ export class LanMultiplayerClient {
     const isOpenRoom = opts.open !== false && (opts.open === true || opts.room === OPEN_ROOM_CODE);
     return JSON.stringify({
       type: opts.mode === 'host' ? 'host' : 'join',
+      clientKey: this.clientKey,
       open: isOpenRoom,
       strict: opts.mode === 'join' && !isOpenRoom,
       room: isOpenRoom ? OPEN_ROOM_CODE : opts.room,
@@ -414,7 +499,8 @@ export class LanMultiplayerClient {
     if (msg.type === 'player:state' && msg.player) {
       const p = msg.player;
       if (p.id === this.selfId) return;
-      if (!this.summaries.has(p.id)) {
+      const existing = this.summaries.get(p.id);
+      if (!existing) {
         this.summaries.set(p.id, {
           id: p.id,
           name: p.name,
@@ -424,6 +510,20 @@ export class LanMultiplayerClient {
         this.cb.onRemoteJoined(p);
         this.emitSummaries();
       } else {
+        if (
+          existing.name !== p.name ||
+          existing.vehicleId !== p.vehicleId ||
+          existing.paintHex !== p.paintHex
+        ) {
+          this.summaries.set(p.id, {
+            ...existing,
+            name: p.name,
+            vehicleId: p.vehicleId,
+            paintHex: p.paintHex,
+          });
+          this.cb.onRemoteMeta(p.id, p.name, p.vehicleId, p.paintHex);
+          this.emitSummaries();
+        }
         this.cb.onRemoteState(p);
       }
       return;
@@ -466,7 +566,7 @@ export class LanMultiplayerClient {
     const bridge = getNativeBridge();
     const usingRelay = isOnlineRelayUrl(opts.hostUrl);
 
-    // 1. Android APK HOST -> direct in-process Java server (bypasses WebView loopback completely!)
+    // 1. Android APK HOST -> direct in-process pure UDP server (port 41234)
     if (opts.mode === 'host' && !usingRelay && bridge?.hostConnect) {
       this.installNativeEventHook();
       this.transport = 'native-host';
@@ -474,9 +574,9 @@ export class LanMultiplayerClient {
       this.connectTimer = window.setTimeout(() => {
         if (this.status !== 'connecting' || this.transport !== 'native-host') return;
         this.fatalError = true;
-        this.setStatus('error', 'Phone host server timed out. Please try again.');
+        this.setStatus('error', 'Phone UDP host server timed out. Please try again.');
         this.closeTransportOnly();
-      }, 6000);
+      }, 5000);
       try {
         bridge.hostConnect(this.buildJoinPayload(opts));
       } catch (err) {
@@ -485,15 +585,15 @@ export class LanMultiplayerClient {
         this.transport = 'none';
         this.setStatus(
           'error',
-          err instanceof Error ? err.message : 'Failed to start phone host server.',
+          err instanceof Error ? err.message : 'Failed to start phone UDP host.',
         );
       }
       return;
     }
 
-    // 2. Android APK JOIN (Wi-Fi / Hotspot LAN IP) -> native Java TCP WebSocket client (bypasses WebView ws:// blocks!)
+    // 2. Android APK JOIN -> direct pure UDP peer client with retries (port 41234)
     if (opts.mode === 'join' && !usingRelay && opts.hostUrl?.trim() && bridge?.peerConnect) {
-      const { host, port } = parseHostAndPort(opts.hostUrl);
+      const { host, port } = parseHostAndPort(opts.hostUrl, UDP_GAME_PORT);
       if (!host) {
         this.fatalError = true;
         this.setStatus('error', 'Invalid Host IP address.');
@@ -508,10 +608,10 @@ export class LanMultiplayerClient {
         this.manualDisconnect = true;
         this.setStatus(
           'error',
-          `Timed out reaching ${host}:${port}. Check same Wi-Fi/Hotspot and that Host is open.`,
+          `No UDP reply from ${host}:${port}. Tap Test Ping, or try Mobile Hotspot / Wi-Fi Direct.`,
         );
         this.closeTransportOnly();
-      }, 6500);
+      }, 5500);
       try {
         bridge.peerConnect(host, port, this.buildJoinPayload(opts));
       } catch (err) {
@@ -526,7 +626,7 @@ export class LanMultiplayerClient {
       return;
     }
 
-    // 3. Fallback / PC / Web / Online Relay (standard WebSocket)
+    // 3. PC / Web / Online Relay (standard WebSocket)
     let url = '';
     try {
       url = buildWsUrl(opts.hostUrl, opts.mode);
@@ -566,9 +666,9 @@ export class LanMultiplayerClient {
       this.setStatus(
         'error',
         usingRelay
-          ? 'Online Relay did not respond. Publish the web app first, or host on Wi-Fi / Hotspot.'
+          ? 'Online Relay did not respond. Publish the web app first, or play over Wi-Fi / Hotspot.'
           : opts.hostUrl
-            ? `Timed out reaching ${opts.hostUrl}. Make sure both devices share the same Wi-Fi/Hotspot (and allow port 3000 in PC Firewall).`
+            ? `Timed out reaching ${opts.hostUrl}. Check same Wi-Fi/Hotspot and firewall.`
             : 'Local LAN server did not respond. Try again or tap Scan.',
       );
       try {
@@ -604,9 +704,9 @@ export class LanMultiplayerClient {
         this.setStatus(
           'error',
           usingRelay
-            ? 'Cannot reach the Online Relay. Publish the web app first, or host directly on Wi-Fi / Hotspot.'
+            ? 'Cannot reach the Online Relay. Publish the web app first, or use Wi-Fi / Hotspot.'
             : opts.hostUrl
-              ? `Cannot reach ${opts.hostUrl}. Check same Wi-Fi/Hotspot, host is running, and PC Firewall allows port 3000.`
+              ? `Cannot reach ${opts.hostUrl}. Check same Wi-Fi/Hotspot and firewall.`
               : 'Local LAN server not running. Tap Host Open Room or Scan for nearby hosts.',
         );
       }
@@ -691,9 +791,25 @@ export class LanMultiplayerClient {
   }) {
     if (this.transport === 'none' || this.status !== 'connected') return;
     const now = performance.now();
-    if (now - this.lastSendTime < 55) return;
+    // ~20 Hz crisp UDP motion updates
+    if (now - this.lastSendTime < 50) return;
     this.lastSendTime = now;
-    this.sendRaw(JSON.stringify({ type: 'state', ...payload }));
+    this.sendCount++;
+
+    // Periodically piggyback name/vehicle/paint so dropped meta packets self-heal over UDP
+    const includeMeta = this.sendCount % 20 === 0 && this.currentOptions;
+    const msg = includeMeta
+      ? {
+          type: 'state',
+          clientKey: this.clientKey,
+          name: this.currentOptions!.name,
+          vehicleId: this.currentOptions!.vehicleId,
+          paintHex: this.currentOptions!.paintHex,
+          ...payload,
+        }
+      : { type: 'state', clientKey: this.clientKey, ...payload };
+
+    this.sendRaw(JSON.stringify(msg));
   }
 
   public sendMeta(meta: { name?: string; vehicleId?: VehicleId; paintHex?: string }) {
@@ -703,7 +819,7 @@ export class LanMultiplayerClient {
       if (meta.paintHex !== undefined) this.currentOptions.paintHex = meta.paintHex;
     }
     if (this.transport === 'none' || this.status !== 'connected') return;
-    this.sendRaw(JSON.stringify({ type: 'meta', ...meta }));
+    this.sendRaw(JSON.stringify({ type: 'meta', clientKey: this.clientKey, ...meta }));
   }
 
   public disconnect(notify = true) {

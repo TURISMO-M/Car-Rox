@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
   Check,
   Copy,
   Globe,
@@ -15,14 +16,16 @@ import {
 import {
   DEFAULT_ONLINE_RELAY_URL,
   OPEN_ROOM_CODE,
+  UDP_GAME_PORT,
   buildApiLanInfoUrl,
   generateRoomCode,
   getNativeAndroidLanInfo,
   isCapacitorAndroidApp,
   isNativeAndroidLanHostAvailable,
   scanNativeLanHosts,
+  testNativeLanConnection,
 } from '../game/multiplayer';
-import type { DiscoveredLanRoom } from '../game/multiplayer';
+import type { DiscoveredLanRoom, LanPingTestResult } from '../game/multiplayer';
 import type { LanConnectionStatus, LanJoinMode, LanPlayerSummary } from '../game/types';
 
 interface LanModalProps {
@@ -48,6 +51,7 @@ interface LanInfoResp {
   port: number;
   ips: string[];
   primaryIp: string;
+  networkType?: string;
   rooms: { room: string; count: number; hostName?: string; open?: boolean }[];
 }
 
@@ -77,6 +81,8 @@ export function LanModal({
   const [roomPrivacy, setRoomPrivacy] = useState<'open' | 'private'>('open');
   const [privateCode, setPrivateCode] = useState(() => generateRoomCode());
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [testingPing, setTestingPing] = useState(false);
+  const [pingResult, setPingResult] = useState<LanPingTestResult | null>(null);
 
   const isAndroid = isCapacitorAndroidApp();
   const canHostOnDevice = !isAndroid || isNativeAndroidLanHostAvailable();
@@ -92,6 +98,7 @@ export function LanModal({
         port: nativeInfo.port,
         ips: nativeInfo.ips,
         primaryIp: nativeInfo.primaryIp,
+        networkType: nativeInfo.networkType,
         rooms: nativeInfo.rooms,
       });
     }
@@ -191,7 +198,7 @@ export function LanModal({
   const handleJoinDiscovered = (entry: DiscoveredLanRoom) => {
     const targetHost =
       entry.ip && entry.ip !== 'local' && entry.ip !== '127.0.0.1'
-        ? `${entry.ip}:${entry.port || 3000}`
+        ? `${entry.ip}:${entry.port || UDP_GAME_PORT}`
         : undefined;
     if (targetHost) {
       onChangeHost(targetHost);
@@ -201,9 +208,33 @@ export function LanModal({
     onJoin(entry.room, isOpen, targetHost);
   };
 
+  const handleTestPing = async () => {
+    const candidate = hostUrl.trim() || discovered[0]?.ip || '';
+    if (!candidate) {
+      setPingResult({
+        ok: false,
+        ip: '',
+        port: UDP_GAME_PORT,
+        sent: 0,
+        received: 0,
+        avgMs: 0,
+        message: 'Tap Scan or enter a Host IP in Manual IP first.',
+      });
+      return;
+    }
+    setTestingPing(true);
+    setPingResult(null);
+    const res = await testNativeLanConnection(candidate);
+    setPingResult(res);
+    setTestingPing(false);
+  };
+
   const isHostingBusy = status === 'connecting' && pendingMode === 'host';
   const isJoiningBusy = status === 'connecting' && pendingMode === 'join';
   const isCurrentRoomOpen = room === OPEN_ROOM_CODE;
+  const networkLabel =
+    lanInfo?.networkType ||
+    (isPrivateIp ? 'Wi-Fi / LAN' : isAndroid ? 'Checking...' : 'Local');
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2">
@@ -238,6 +269,45 @@ export function LanModal({
               placeholder="Driver"
               className="w-full rounded-lg border border-white/15 bg-[#182230] px-2.5 py-1 text-white outline-none focus:border-amber-400"
             />
+          </div>
+
+          {/* Compact Network Status & Quick UDP Test Ping */}
+          <div className="rounded-lg border border-white/10 bg-[#151f2d] px-2.5 py-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div className="min-w-0 truncate text-slate-300">
+                <span className="text-slate-400">Your Network: </span>
+                <span
+                  className={`font-semibold ${
+                    networkLabel === 'Offline' ? 'text-red-300' : 'text-emerald-300'
+                  }`}
+                >
+                  {networkLabel}
+                </span>
+                {isPrivateIp && (
+                  <span className="font-mono text-slate-200"> · {lanInfo!.primaryIp}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleTestPing}
+                disabled={testingPing}
+                className="flex shrink-0 items-center gap-1 rounded-md border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-60"
+              >
+                <Activity className={`h-3 w-3 ${testingPing ? 'animate-pulse' : ''}`} />
+                <span>{testingPing ? 'Testing...' : 'Test Ping'}</span>
+              </button>
+            </div>
+            {pingResult && (
+              <div
+                className={`mt-1.5 rounded px-2 py-1 text-[10px] leading-snug ${
+                  pingResult.ok
+                    ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-200'
+                    : 'border border-red-400/30 bg-red-500/15 text-red-200'
+                }`}
+              >
+                {pingResult.message}
+              </div>
+            )}
           </div>
 
           {status === 'connected' ? (
@@ -513,9 +583,14 @@ export function LanModal({
                                 >
                                   {r.open ? 'Open' : r.room}
                                 </span>
+                                {r.netType && (
+                                  <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-slate-200">
+                                    {r.netType}
+                                  </span>
+                                )}
                               </div>
                               <div className="font-mono text-[10px] text-slate-400">
-                                {r.ip === 'local' ? 'This device' : `${r.ip}:${r.port}`} ·{' '}
+                                {r.ip === 'local' ? 'This device' : `${r.ip}:${r.port || UDP_GAME_PORT}`} ·{' '}
                                 {r.count} {r.count === 1 ? 'driver' : 'drivers'}
                               </div>
                             </div>
@@ -608,7 +683,7 @@ export function LanModal({
                       type="text"
                       value={hostUrl}
                       onChange={(e) => onChangeHost(e.target.value)}
-                      placeholder="192.168.43.1:3000 or wss://your-relay"
+                      placeholder="192.168.43.1:41234 or wss://your-relay"
                       className="w-full rounded-lg border border-white/15 bg-[#0e151f] px-2.5 py-1.5 font-mono text-[11px] text-white outline-none focus:border-amber-400"
                     />
                     <div className="flex flex-wrap gap-1.5">
