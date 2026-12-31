@@ -34,6 +34,7 @@ import {
   type DriveInputs,
   type GraphicsSettings,
   type LanConnectionStatus,
+  type LanJoinMode,
   type LanPlayerSummary,
   type LightingPreset,
   type MissionId,
@@ -158,6 +159,7 @@ export function App() {
 
   const [lanOpen, setLanOpen] = useState(false);
   const [lanStatus, setLanStatus] = useState<LanConnectionStatus>('disconnected');
+  const [lanPendingMode, setLanPendingMode] = useState<LanJoinMode | null>(null);
   const [lanError, setLanError] = useState<string | undefined>(undefined);
   const [lanRole, setLanRole] = useState<'host' | 'guest' | null>(null);
   const [lanRoom, setLanRoom] = useState(() => generateRoomCode());
@@ -199,8 +201,9 @@ export function App() {
 
   useEffect(() => {
     const client = new LanMultiplayerClient({
-      onStatusChange: (status, err) => {
+      onStatusChange: (status, err, mode) => {
         setLanStatus(status);
+        setLanPendingMode(mode ?? null);
         setLanError(err);
         if (status === 'disconnected') {
           setLanRole(null);
@@ -260,11 +263,16 @@ export function App() {
   };
 
   const handleExitGame = () => {
-    const cap = (window as unknown as {
+    const win = window as unknown as {
+      CarRoxNative?: { exitApp?: () => void };
       Capacitor?: { Plugins?: { App?: { exitApp?: () => void } } };
-    }).Capacitor;
-    if (cap?.Plugins?.App?.exitApp) {
-      cap.Plugins.App.exitApp();
+    };
+    if (win.CarRoxNative?.exitApp) {
+      win.CarRoxNative.exitApp();
+      return;
+    }
+    if (win.Capacitor?.Plugins?.App?.exitApp) {
+      win.Capacitor.Plugins.App.exitApp();
       return;
     }
     try {
@@ -503,7 +511,7 @@ export function App() {
             </div>
 
             {/* Menu content container */}
-            <div className="relative z-10 flex h-full flex-col justify-between px-6 py-5 pr-14 sm:px-9 sm:py-7 sm:pr-16">
+            <div className="relative z-10 flex h-full flex-col justify-between px-6 py-3.5 pr-14 sm:px-9 sm:py-6 sm:pr-16">
               {/* Header */}
               <div>
                 {menuView === 'home' ? (
@@ -511,7 +519,7 @@ export function App() {
                     <h1 className="font-display text-3xl sm:text-5xl font-bold tracking-tight leading-none text-white">
                       Car-Rox
                     </h1>
-                    <p className="mt-1.5 text-xs sm:text-sm text-slate-300/85">
+                    <p className="mt-1 text-xs sm:text-sm text-slate-300/85">
                       Big island 3D driving simulator
                     </p>
                   </>
@@ -541,11 +549,11 @@ export function App() {
 
               {/* Body */}
               {menuView === 'home' && (
-                <div className="my-auto flex flex-col gap-2.5 sm:gap-3 py-2">
+                <div className="my-auto flex flex-col gap-2 sm:gap-3 py-1">
                   <button
                     type="button"
                     onClick={handleStart}
-                    className="carrox-slant-btn flex items-center gap-3.5 bg-amber-500 px-5 py-3 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.99]"
+                    className="carrox-slant-btn flex items-center gap-3.5 bg-amber-500 px-5 py-2.5 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-slate-950 transition-colors hover:bg-amber-400 active:scale-[0.99]"
                   >
                     <Play className="h-4 w-4 sm:h-5 sm:w-5 fill-current" />
                     <span>Start</span>
@@ -554,7 +562,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setMenuView('garage')}
-                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-3 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-white transition-colors hover:bg-[#253142]"
+                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-2.5 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-white transition-colors hover:bg-[#253142]"
                   >
                     <Car className="h-4 w-4 sm:h-5 sm:w-5 text-amber-400" />
                     <span>Garage</span>
@@ -563,7 +571,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={() => setMenuView('options')}
-                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-3 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-white transition-colors hover:bg-[#253142]"
+                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-2.5 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-white transition-colors hover:bg-[#253142]"
                   >
                     <SlidersHorizontal className="h-4 w-4 sm:h-5 sm:w-5 text-amber-400" />
                     <span>Options</span>
@@ -572,7 +580,7 @@ export function App() {
                   <button
                     type="button"
                     onClick={handleExitGame}
-                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-3 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-slate-200 transition-colors hover:bg-[#253142]"
+                    className="carrox-slant-btn flex items-center gap-3.5 bg-[#1b2430] px-5 py-2.5 sm:py-3.5 text-left font-display text-base sm:text-lg font-bold text-slate-200 transition-colors hover:bg-[#253142]"
                   >
                     <LogOut className="h-4 w-4 sm:h-5 sm:w-5 text-slate-400" />
                     <span>Exit Game</span>
@@ -709,6 +717,7 @@ export function App() {
                 >
                   {activeMissionDef.shortLabel}
                 </button>
+                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.12</span>
               </div>
             </div>
           </div>
@@ -764,6 +773,7 @@ export function App() {
       <LanModal
         open={lanOpen}
         status={lanStatus}
+        pendingMode={lanPendingMode}
         error={lanError}
         role={lanRole}
         room={lanRoom}

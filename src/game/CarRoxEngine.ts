@@ -505,9 +505,9 @@ export class CarRoxEngine {
             ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.5))
             : mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.55));
           float sunDot = max(0.0, dot(vDir, sunDir));
-          col += sunColor * (pow(sunDot, 16.0) * 0.7 + pow(sunDot, 220.0) * 3.8);
+          col += sunColor * (pow(sunDot, 16.0) * 0.24 + pow(sunDot, 220.0) * 1.15);
           float cloudBand = smoothstep(0.02, 0.25, h) * (1.0 - smoothstep(0.32, 0.75, h));
-          col += vec3(0.18) * cloudBand * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
+          col += vec3(0.055) * cloudBand * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -580,10 +580,10 @@ export class CarRoxEngine {
       }
     }
 
-    // 3. Reflections on wet asphalt & environment intensity
+    // 3. Reflections on wet asphalt & environment intensity (0 = completely matte on Low)
     this.world?.setReflectionQuality(next.reflections);
     if (this.scene) {
-      const envInt = next.reflections === 'off' ? 0.25 : next.reflections === 'medium' ? 0.72 : 1.0;
+      const envInt = next.reflections === 'off' ? 0.0 : next.reflections === 'medium' ? 0.48 : 0.85;
       (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envInt;
     }
 
@@ -1142,9 +1142,16 @@ export class CarRoxEngine {
       this.carRig.wheelSpinners[i].rotation.x = -wr.spinAngle;
     }
 
-    // Vivid glowing red rear tail lights + halo bloom + wet-road red PointLight reflection
-    const braking = s.brakeSmooth > 0.1 || this.keys.has('Space') || this.touchInputs.handbrake;
-    this.carRig.setBrakeGlow(braking, this.headlightsOn);
+    // Vivid glowing red rear tail lights + halo + road reflection scaled by Graphics → Reflections
+    const braking =
+      this.running && (s.brakeSmooth > 0.1 || this.keys.has('Space') || this.touchInputs.handbrake);
+    const reflScale =
+      this.graphics.reflections === 'off'
+        ? 0
+        : this.graphics.reflections === 'medium'
+          ? 0.48
+          : 0.78;
+    this.carRig.setBrakeGlow(braking, this.headlightsOn, reflScale);
     this.carRig.reverseLightsMat.emissiveIntensity = s.gear === -1 ? 2.4 : 0.0;
 
     // Grounded contact shadow directly underneath car

@@ -545,17 +545,17 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       roughnessMap: textures.asphaltRoughness,
       bumpMap: textures.asphaltBump,
       bumpScale: 0.015,
-      roughness: 0.36,
-      metalness: 0.42,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.07,
-      envMapIntensity: 2.1,
+      roughness: 0.48,
+      metalness: 0.24,
+      clearcoat: 0.62,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 0.9,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
   );
 
-  // Separate tiled wet mirror material for flat plaza & connector pads
+  // Separate tiled wet asphalt material for flat plaza & connector pads
   const plazaColorTex = track(textures.asphalt.clone());
   plazaColorTex.needsUpdate = true;
   plazaColorTex.repeat.set(6, 6);
@@ -566,11 +566,11 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     new THREE.MeshPhysicalMaterial({
       map: plazaColorTex,
       roughnessMap: plazaRoughTex,
-      roughness: 0.32,
-      metalness: 0.46,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 2.25,
+      roughness: 0.46,
+      metalness: 0.26,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.15,
+      envMapIntensity: 0.95,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
@@ -1440,36 +1440,38 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
 
   const setReflectionQuality = (quality: ReflectionQuality) => {
     if (quality === 'off') {
-      asphaltRoadMat.metalness = 0.08;
-      asphaltRoadMat.roughness = 0.72;
+      asphaltRoadMat.metalness = 0.0;
+      asphaltRoadMat.roughness = 0.96;
       asphaltRoadMat.clearcoat = 0;
-      asphaltRoadMat.envMapIntensity = 0.28;
-      asphaltPadMat.metalness = 0.08;
-      asphaltPadMat.roughness = 0.7;
+      asphaltRoadMat.clearcoatRoughness = 1.0;
+      asphaltRoadMat.envMapIntensity = 0.0;
+      asphaltPadMat.metalness = 0.0;
+      asphaltPadMat.roughness = 0.96;
       asphaltPadMat.clearcoat = 0;
-      asphaltPadMat.envMapIntensity = 0.28;
+      asphaltPadMat.clearcoatRoughness = 1.0;
+      asphaltPadMat.envMapIntensity = 0.0;
     } else if (quality === 'medium') {
-      asphaltRoadMat.metalness = 0.28;
+      asphaltRoadMat.metalness = 0.14;
+      asphaltRoadMat.roughness = 0.62;
+      asphaltRoadMat.clearcoat = 0.34;
+      asphaltRoadMat.clearcoatRoughness = 0.24;
+      asphaltRoadMat.envMapIntensity = 0.52;
+      asphaltPadMat.metalness = 0.16;
+      asphaltPadMat.roughness = 0.6;
+      asphaltPadMat.clearcoat = 0.36;
+      asphaltPadMat.clearcoatRoughness = 0.22;
+      asphaltPadMat.envMapIntensity = 0.56;
+    } else {
+      asphaltRoadMat.metalness = 0.24;
       asphaltRoadMat.roughness = 0.48;
-      asphaltRoadMat.clearcoat = 0.65;
+      asphaltRoadMat.clearcoat = 0.62;
       asphaltRoadMat.clearcoatRoughness = 0.16;
-      asphaltRoadMat.envMapIntensity = 1.25;
-      asphaltPadMat.metalness = 0.3;
-      asphaltPadMat.roughness = 0.45;
+      asphaltRoadMat.envMapIntensity = 0.9;
+      asphaltPadMat.metalness = 0.26;
+      asphaltPadMat.roughness = 0.46;
       asphaltPadMat.clearcoat = 0.65;
       asphaltPadMat.clearcoatRoughness = 0.15;
-      asphaltPadMat.envMapIntensity = 1.3;
-    } else {
-      asphaltRoadMat.metalness = 0.42;
-      asphaltRoadMat.roughness = 0.36;
-      asphaltRoadMat.clearcoat = 1.0;
-      asphaltRoadMat.clearcoatRoughness = 0.07;
-      asphaltRoadMat.envMapIntensity = 2.1;
-      asphaltPadMat.metalness = 0.46;
-      asphaltPadMat.roughness = 0.32;
-      asphaltPadMat.clearcoat = 1.0;
-      asphaltPadMat.clearcoatRoughness = 0.06;
-      asphaltPadMat.envMapIntensity = 2.25;
+      asphaltPadMat.envMapIntensity = 0.95;
     }
     asphaltRoadMat.needsUpdate = true;
     asphaltPadMat.needsUpdate = true;

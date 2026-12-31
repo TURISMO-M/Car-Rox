@@ -148,7 +148,7 @@ export interface BuiltVehicleRig {
   hoodAnchor: THREE.Object3D;
   setPaint: (hex: string) => void;
   setHeadlights: (on: boolean) => void;
-  setBrakeGlow: (braking: boolean, headlightsOn: boolean) => void;
+  setBrakeGlow: (braking: boolean, headlightsOn: boolean, roadReflectionScale?: number) => void;
   dispose: () => void;
 }
 
@@ -273,8 +273,8 @@ export function buildBlockyVehicle(
 
   const tireMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x16191f,
-      roughness: 0.88,
+      color: 0x2b313c,
+      roughness: 0.86,
       metalness: 0.06,
     }),
   );
@@ -1107,12 +1107,20 @@ export function buildBlockyVehicle(
   const shadowPlane = new THREE.Mesh(shadowGeom, shadowMat);
   shadowPlane.position.y = 0.04;
 
-  const setBrakeGlow = (braking: boolean, headlightsOn: boolean) => {
-    brakeLightsMat.emissiveIntensity = braking ? 3.8 : headlightsOn ? 1.55 : 0.95;
-    brakeHaloMat.opacity = braking ? 0.92 : headlightsOn ? 0.48 : 0.28;
+  const setBrakeGlow = (
+    braking: boolean,
+    headlightsOn: boolean,
+    roadReflectionScale = 1,
+  ) => {
+    brakeLightsMat.emissiveIntensity = braking ? 3.2 : headlightsOn ? 1.45 : 0.9;
+    brakeHaloMat.opacity = braking ? 0.68 : headlightsOn ? 0.34 : 0.2;
     if (brakePointLight) {
-      brakePointLight.intensity = braking ? 9.5 : headlightsOn ? 2.6 : 1.3;
-      brakePointLight.distance = braking ? 16 : 9;
+      if (roadReflectionScale <= 0) {
+        brakePointLight.intensity = 0;
+      } else {
+        brakePointLight.intensity = (braking ? 4.2 : headlightsOn ? 1.4 : 0.55) * roadReflectionScale;
+        brakePointLight.distance = braking ? 11 : 7;
+      }
     }
   };
 
