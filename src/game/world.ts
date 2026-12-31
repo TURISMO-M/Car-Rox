@@ -61,6 +61,7 @@ export interface BuiltWorld {
   dynamicItems: WorldDynamicItem[];
   waterMesh: THREE.Mesh;
   skyDome: THREE.Mesh;
+  mountainRing: THREE.Group;
   sampleGround: (x: number, z: number, refY?: number) => GroundSample;
   updateMissionVisuals: (
     missionId: MissionId,
@@ -116,38 +117,260 @@ const ROAD_CONTROL_POINTS = [
 ];
 
 function createSkyDome(): THREE.Mesh {
-  const geom = new THREE.SphereGeometry(1050, 24, 16);
+  const geom = new THREE.SphereGeometry(1200, 32, 20);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      topColor: { value: new THREE.Color('#2466ab') },
-      horizonColor: { value: new THREE.Color('#cfe2f2') },
-      bottomColor: { value: new THREE.Color('#7ea2bf') },
+      topColor: { value: new THREE.Color('#1f5fa6') },
+      horizonColor: { value: new THREE.Color('#c7def2') },
+      bottomColor: { value: new THREE.Color('#7096b5') },
+      sunDir: { value: new THREE.Vector3(0.55, 0.58, 0.42).normalize() },
+      sunColor: { value: new THREE.Color('#fff5dc') },
+      cloudColor: { value: new THREE.Color('#f7fbff') },
+      cloudShadow: { value: new THREE.Color('#9ab2cf') },
+      cloudStrength: { value: 1.0 },
+      uTime: { value: 0 },
     },
     vertexShader: `
-      varying vec3 vWorldPos;
+      varying vec3 vDir;
       void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `,
     fragmentShader: `
       uniform vec3 topColor;
       uniform vec3 horizonColor;
       uniform vec3 bottomColor;
-      varying vec3 vWorldPos;
+      uniform vec3 sunDir;
+      uniform vec3 sunColor;
+      uniform vec3 cloudColor;
+      uniform vec3 cloudShadow;
+      uniform float cloudStrength;
+      uniform float uTime;
+      varying vec3 vDir;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 5; i++) {
+          v += a * noise(p);
+          p = rot * p * 2.04 + vec2(13.7, 7.3);
+          a *= 0.5;
+        }
+        return v;
+      }
+
       void main() {
-        float h = normalize(vWorldPos).y;
+        vec3 dir = normalize(vDir);
+        float h = dir.y;
         vec3 col = h >= 0.0
-          ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.56))
+          ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.52))
           : mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.6));
+
+        // Soft sun glow and disc
+        float sunDot = max(0.0, dot(dir, normalize(sunDir)));
+        col += sunColor * (pow(sunDot, 14.0) * 0.22 + pow(sunDot, 360.0) * 1.1);
+
+        // Detailed drifting multi-layer procedural clouds
+        if (h > 0.015) {
+          vec2 uv = dir.xz / (h + 0.22);
+          vec2 drift1 = vec2(uTime * 0.012, uTime * 0.005);
+          vec2 drift2 = vec2(-uTime * 0.007, uTime * 0.009);
+
+          // High wispy cirrus layer
+          float cirrus = fbm(uv * 1.45 + drift2 + vec2(4.2, 1.7));
+          float cirrusMask = smoothstep(0.56, 0.84, cirrus) * 0.34;
+
+          // Fluffy cumulus layer with sunlit top vs shaded underside
+          vec2 cuv = uv * 0.82 + drift1;
+          float baseN = fbm(cuv);
+          float litSample = fbm(cuv + normalize(sunDir).xz * 0.09);
+          float density = smoothstep(0.47, 0.77, baseN);
+          float selfShade = clamp(0.52 + (baseN - litSample) * 3.1 + h * 0.28, 0.0, 1.0);
+          vec3 cCol = mix(cloudShadow, cloudColor, selfShade);
+          cCol += sunColor * pow(sunDot, 5.0) * 0.22 * (1.0 - density * 0.35);
+
+          float horizonFade = smoothstep(0.015, 0.16, h) * (1.0 - smoothstep(0.88, 1.0, h) * 0.15);
+          col = mix(col, mix(horizonColor, cloudColor, 0.75), cirrusMask * horizonFade * cloudStrength);
+          col = mix(col, cCol, density * horizonFade * 0.9 * cloudStrength);
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   return new THREE.Mesh(geom, mat);
+}
+
+function createMountainRing(track: <T extends { dispose: () => void }>(d: T) => T): THREE.Group {
+  const ringGroup = new THREE.Group();
+
+  const buildLayer = (
+    name: string,
+    radius: number,
+    segments: number,
+    baseY: number,
+    minPeak: number,
+    maxPeak: number,
+    seed: number,
+    baseHex: number,
+    midHex: number,
+    peakHex: number,
+    snowStart: number,
+    mistHex: number,
+    mistBlend: number,
+  ) => {
+    const geom = track(new THREE.BufferGeometry());
+    const verts: number[] = [];
+    const cols: number[] = [];
+    const cBase = new THREE.Color(baseHex);
+    const cMid = new THREE.Color(midHex);
+    const cPeak = new THREE.Color(peakHex);
+    const cMist = new THREE.Color(mistHex);
+    const cTmp = new THREE.Color();
+
+    const heightAt = (i: number) => {
+      const a = (i / segments) * Math.PI * 2;
+      const w1 = Math.abs(Math.sin(a * 5.0 + seed)) * 0.55;
+      const w2 = Math.abs(Math.sin(a * 11.0 - seed * 1.7)) * 0.3;
+      const w3 = Math.abs(Math.cos(a * 19.0 + seed * 0.6)) * 0.15;
+      const ridge = Math.pow(Math.min(1, w1 + w2 + w3), 1.35);
+      // Add jagged silhouette variation so peaks look like real mountains instead of flat bumps
+      const notch = 0.78 + 0.22 * Math.sin(a * 27.0 + seed * 2.3);
+      return minPeak + (maxPeak - minPeak) * ridge * notch;
+    };
+
+    const pushVert = (x: number, y: number, z: number, col: THREE.Color) => {
+      verts.push(x, y, z);
+      cols.push(col.r, col.g, col.b);
+    };
+
+    for (let i = 0; i < segments; i++) {
+      const a0 = (i / segments) * Math.PI * 2;
+      const a1 = ((i + 1) / segments) * Math.PI * 2;
+      const aMid = (a0 + a1) * 0.5;
+      const h0 = heightAt(i);
+      const h1 = heightAt((i + 1) % segments);
+      const hMid = (h0 + h1) * 0.5 + (Math.sin(aMid * 17.0 + seed) > 0 ? 10 : -4);
+      const rMid = radius - 18 - Math.abs(Math.sin(aMid * 13.0 + seed)) * 22;
+
+      // Simple directional facet lighting (warm sunlit side vs cool shadowed side)
+      const slope = h1 - h0;
+      const sunFacing = Math.max(-1, Math.min(1, Math.cos(aMid - 0.75) * 0.6 + slope * 0.04));
+      const shade = 0.8 + sunFacing * 0.2;
+
+      const peakColFor = (h: number, out: THREE.Color) => {
+        const t = Math.max(0, Math.min(1, (h - minPeak) / Math.max(1, maxPeak - minPeak)));
+        if (t > snowStart) {
+          out.copy(cMid).lerp(cPeak, smoothstep(snowStart, Math.min(0.99, snowStart + 0.22), t));
+        } else {
+          out.copy(cBase).lerp(cMid, t / Math.max(0.01, snowStart));
+        }
+        out.multiplyScalar(shade).lerp(cMist, mistBlend);
+      };
+
+      const colBase0 = cBase.clone().multiplyScalar(0.86).lerp(cMist, mistBlend + 0.14);
+      const colPeak0 = new THREE.Color();
+      const colPeak1 = new THREE.Color();
+      const colRidge = new THREE.Color();
+      peakColFor(h0, colPeak0);
+      peakColFor(h1, colPeak1);
+      peakColFor(Math.max(minPeak, hMid), colRidge);
+
+      const x0 = Math.cos(a0) * radius;
+      const z0 = Math.sin(a0) * radius;
+      const x1 = Math.cos(a1) * radius;
+      const z1 = Math.sin(a1) * radius;
+      const xm = Math.cos(aMid) * rMid;
+      const zm = Math.sin(aMid) * rMid;
+
+      // Faceted skirt with mid-ridge triangle for authentic 3D mountain depth
+      cTmp.copy(colBase0);
+      pushVert(x0, baseY, z0, cTmp);
+      pushVert(x0, h0, z0, colPeak0);
+      pushVert(xm, Math.max(baseY + 8, hMid * 0.56), zm, colRidge.clone().lerp(colBase0, 0.45));
+
+      pushVert(xm, Math.max(baseY + 8, hMid * 0.56), zm, colRidge.clone().lerp(colBase0, 0.45));
+      pushVert(x0, h0, z0, colPeak0);
+      pushVert(x1, h1, z1, colPeak1);
+
+      pushVert(xm, Math.max(baseY + 8, hMid * 0.56), zm, colRidge.clone().lerp(colBase0, 0.45));
+      pushVert(x1, h1, z1, colPeak1);
+      pushVert(x1, baseY, z1, cTmp);
+    }
+
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    geom.computeBoundingSphere();
+
+    const mat = track(
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        fog: false,
+        side: THREE.DoubleSide,
+        depthWrite: true,
+      }),
+    );
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.name = name;
+    ringGroup.add(mesh);
+  };
+
+  // Outer tall alpine snow-capped mountain range
+  buildLayer(
+    'mountains-far',
+    920,
+    96,
+    -26,
+    24,
+    178,
+    0.9,
+    0x4e6478,
+    0x64788c,
+    0xe6eef6,
+    0.58,
+    0xb2cde4,
+    0.26,
+  );
+
+  // Inner forested slate foothills for depth layering
+  buildLayer(
+    'mountains-near',
+    790,
+    84,
+    -24,
+    10,
+    78,
+    2.4,
+    0x3b5849,
+    0x4f6869,
+    0x7c8e99,
+    0.82,
+    0xaac4db,
+    0.34,
+  );
+
+  return ringGroup;
 }
 
 export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
@@ -455,11 +678,14 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     return { height: h, normalX: nx, normalY: ny, normalZ: nz, surface };
   };
 
-  // Sky dome
+  // Sky dome with detailed clouds & distant layered mountain range
   const skyDome = createSkyDome();
   track(skyDome.geometry);
   track(skyDome.material as THREE.Material);
   group.add(skyDome);
+
+  const mountainRing = createMountainRing(track);
+  group.add(mountainRing);
 
   // Endless coastal ocean
   const waterGeom = track(new THREE.PlaneGeometry(2400, 2400));
@@ -1489,6 +1715,7 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     dynamicItems,
     waterMesh,
     skyDome,
+    mountainRing,
     sampleGround,
     updateMissionVisuals,
     updateStreaming,

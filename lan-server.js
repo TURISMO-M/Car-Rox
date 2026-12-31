@@ -311,9 +311,35 @@ export function attachLanServer(httpServer, options = {}) {
   let beaconTimer = null;
   if (options.enableDiscovery) {
     try {
-      beaconSocket = dgram.createSocket('udp4');
+      beaconSocket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
       beaconSocket.on('error', () => {});
-      beaconSocket.bind(() => {
+      beaconSocket.on('message', (msg, rinfo) => {
+        if (msg.toString().trim() !== 'CARROX_DISCOVER') return;
+        const summaries = getRoomSummaries();
+        const ips = getLocalLanAddresses();
+        const primaryIp = ips[0] || '';
+        if (!primaryIp) return;
+        const port = options.port || 3000;
+        for (const summary of summaries) {
+          const buf = Buffer.from(
+            JSON.stringify({
+              app: 'car-rox',
+              ip: primaryIp,
+              port,
+              room: summary.room,
+              hostName: summary.hostName,
+              count: summary.count,
+              open: summary.open,
+            }),
+          );
+          try {
+            beaconSocket.send(buf, 0, buf.length, rinfo.port, rinfo.address);
+          } catch {
+            // ignore
+          }
+        }
+      });
+      beaconSocket.bind(DISCOVERY_PORT, () => {
         try {
           beaconSocket.setBroadcast(true);
         } catch {

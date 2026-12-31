@@ -283,7 +283,7 @@ export class CarRoxEngine {
 
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 1100);
+    const camera = new THREE.PerspectiveCamera(58, width / Math.max(1, height), 0.15, 2400);
     this.camera = camera;
     renderer.setSize(width, height);
 
@@ -902,6 +902,28 @@ export class CarRoxEngine {
     skyMat.uniforms.topColor.value.set(cfg.skyTop);
     skyMat.uniforms.horizonColor.value.set(cfg.skyHorizon);
     skyMat.uniforms.bottomColor.value.set(cfg.skyBottom);
+    skyMat.uniforms.sunDir.value.set(cfg.sunPos[0], cfg.sunPos[1], cfg.sunPos[2]).normalize();
+    skyMat.uniforms.sunColor.value.setHex(cfg.sunColor);
+    if (preset === 'day') {
+      skyMat.uniforms.cloudColor.value.set('#f8fbff');
+      skyMat.uniforms.cloudShadow.value.set('#8fa8c7');
+      skyMat.uniforms.cloudStrength.value = 1.0;
+    } else if (preset === 'golden') {
+      skyMat.uniforms.cloudColor.value.set('#ffd6a6');
+      skyMat.uniforms.cloudShadow.value.set('#6d5b7d');
+      skyMat.uniforms.cloudStrength.value = 1.0;
+    } else {
+      skyMat.uniforms.cloudColor.value.set('#4c5e82');
+      skyMat.uniforms.cloudShadow.value.set('#1a243d');
+      skyMat.uniforms.cloudStrength.value = 0.62;
+    }
+
+    const mtTint = preset === 'day' ? 0xffffff : preset === 'golden' ? 0xffcfa8 : 0x3b4d70;
+    this.world.mountainRing.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshBasicMaterial) {
+        obj.material.color.setHex(mtTint);
+      }
+    });
 
     this.sunLight.color.setHex(cfg.sunColor);
     this.sunLight.intensity = cfg.sunIntensity;
@@ -1516,6 +1538,18 @@ export class CarRoxEngine {
     this.updateDust(frameDt);
     this.syncVehicleVisuals();
     this.updateCamera(frameDt);
+    // Keep sky dome locked on camera (zero clipping/fast parallax) and drift clouds slowly
+    this.world.skyDome.position.set(this.camera.position.x, 0, this.camera.position.z);
+    const skyShader = this.world.skyDome.material as THREE.ShaderMaterial;
+    if (skyShader.uniforms?.uTime) {
+      skyShader.uniforms.uTime.value = this.elapsed;
+    }
+    // Gentle distant mountain parallax so peaks feel huge and far away
+    this.world.mountainRing.position.set(
+      this.camera.position.x * 0.92,
+      -6,
+      this.camera.position.z * 0.92,
+    );
     this.audio.update(
       this.state.rpm,
       spec.maxRpm,

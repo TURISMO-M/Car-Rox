@@ -206,35 +206,37 @@ export function LanModal({
   const isCurrentRoomOpen = room === OPEN_ROOM_CODE;
 
   return (
-    <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2.5">
-      <div className="w-full max-w-[410px] max-h-[calc(100vh-16px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0f1722] p-3.5 shadow-2xl">
+    <div className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2">
+      <div className="w-full max-w-[410px] max-h-[calc(100vh-12px)] overflow-y-auto rounded-2xl border border-white/15 bg-[#0f1722] p-3 shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 pb-2">
+        <div className="flex items-center justify-between border-b border-white/10 pb-1.5">
           <div className="flex items-center gap-2">
             <Wifi className="h-4 w-4 text-emerald-400" />
-            <h2 className="font-display text-base font-bold text-white">LAN Multiplayer</h2>
+            <h2 className="font-display text-sm sm:text-base font-bold text-white">
+              LAN Multiplayer
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10"
+            className="flex h-6 w-6 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10"
             aria-label="Close LAN menu"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="mt-2.5 space-y-2.5 text-xs">
+        <div className="mt-2 space-y-2 text-xs">
           {/* Driver Name */}
-          <div>
-            <label className="mb-1 block text-[11px] text-slate-300">Driver Name</label>
+          <div className="flex items-center gap-2">
+            <label className="shrink-0 text-[11px] text-slate-300">Name</label>
             <input
               type="text"
               value={playerName}
               maxLength={18}
               onChange={(e) => onChangeName(e.target.value)}
               placeholder="Driver"
-              className="w-full rounded-lg border border-white/15 bg-[#182230] px-3 py-1.5 text-white outline-none focus:border-amber-400"
+              className="w-full rounded-lg border border-white/15 bg-[#182230] px-2.5 py-1 text-white outline-none focus:border-amber-400"
             />
           </div>
 

@@ -23,6 +23,12 @@ interface CarRoxNativeApi {
   exitApp?: () => void;
   startLanServer?: () => string;
   stopLanServer?: () => void;
+  hostConnect?: (joinJson: string) => void;
+  hostSend?: (msgJson: string) => void;
+  hostDisconnect?: () => void;
+  peerConnect?: (hostAddress: string, port: number, joinJson: string) => void;
+  peerSend?: (msgJson: string) => void;
+  peerDisconnect?: () => void;
   getLanInfo?: () => string;
   scanLanHosts?: (callbackName: string) => void;
 }
@@ -46,7 +52,7 @@ export function isCapacitorAndroidApp(): boolean {
 }
 
 export function isNativeAndroidLanHostAvailable(): boolean {
-  return Boolean(getNativeBridge()?.startLanServer);
+  return Boolean(getNativeBridge()?.hostConnect || getNativeBridge()?.startLanServer);
 }
 
 export function isOnlineRelayUrl(url?: string): boolean {
@@ -65,6 +71,19 @@ export function generateRoomCode(): string {
     out += chars[Math.floor(Math.random() * chars.length)];
   }
   return out;
+}
+
+function parseHostAndPort(rawHost: string): { host: string; port: number } {
+  let clean = rawHost.trim();
+  clean = clean.replace(/^wss?:\/\//i, '').replace(/^https?:\/\//i, '');
+  clean = clean.split('/')[0];
+  const colon = clean.lastIndexOf(':');
+  if (colon > 0) {
+    const h = clean.slice(0, colon);
+    const p = Number(clean.slice(colon + 1));
+    return { host: h, port: Number.isFinite(p) && p > 0 ? p : 3000 };
+  }
+  return { host: clean, port: 3000 };
 }
 
 export function startNativeAndroidLanServer(): {
@@ -106,7 +125,7 @@ export function getNativeAndroidLanInfo(): {
   }
 }
 
-export function scanNativeLanHosts(timeoutMs = 2600): Promise<DiscoveredLanRoom[]> {
+export function scanNativeLanHosts(timeoutMs = 3000): Promise<DiscoveredLanRoom[]> {
   const bridge = getNativeBridge();
   if (!bridge?.scanLanHosts) {
     return Promise.resolve([]);
@@ -151,7 +170,7 @@ export interface LanCallbacks {
 
 export interface JoinLanOptions {
   mode: LanJoinMode;
-  hostUrl?: string; // e.g. "" for local/current server, "192.168.1.42:3000", or wss://...
+  hostUrl?: string;
   room: string;
   open?: boolean;
   name: string;
@@ -166,7 +185,6 @@ export interface JoinLanOptions {
 export function buildWsUrl(customHost?: string, mode?: LanJoinMode): string {
   const trimmed = (customHost || '').trim();
 
-  // If hosting on Android APK (and user didn't pick an Online Relay), always host on this phone's embedded server!
   if (mode === 'host' && isNativeAndroidLanHostAvailable() && !isOnlineRelayUrl(trimmed)) {
     return 'ws://127.0.0.1:3000/ws';
   }
@@ -185,12 +203,10 @@ export function buildWsUrl(customHost?: string, mode?: LanJoinMode): string {
     return `ws://${withPort.replace(/\/$/, '')}/ws`;
   }
 
-  // Packaged Windows desktop app connects to its own built-in LAN server
   if (isElectronFileApp()) {
     return 'ws://127.0.0.1:3000/ws';
   }
 
-  // Android APK joining without a Host IP or discovered room
   if (isCapacitorAndroidApp()) {
     return '';
   }
@@ -222,8 +238,26 @@ export function buildApiLanInfoUrl(customHost?: string): string {
   return '/api/lan-info';
 }
 
+type TransportKind = 'none' | 'ws' | 'native-host' | 'native-peer';
+
+interface IncomingLanMessage {
+  type: string;
+  id?: string;
+  hostId?: string;
+  role?: 'host' | 'guest';
+  room?: string;
+  open?: boolean;
+  message?: string;
+  players?: (RemotePlayerState & { isHost?: boolean })[];
+  player?: RemotePlayerState & { isHost?: boolean };
+  name?: string;
+  vehicleId?: VehicleId;
+  paintHex?: string;
+}
+
 export class LanMultiplayerClient {
   private ws: WebSocket | null = null;
+  private transport: TransportKind = 'none';
   private cb: LanCallbacks;
   private status: LanConnectionStatus = 'disconnected';
   private pendingMode: LanJoinMode | null = null;
@@ -261,7 +295,7 @@ export class LanMultiplayerClient {
     this.fatalError = false;
     this.everConnected = false;
     this.currentOptions = { ...options };
-    this.openSocket();
+    this.openConnection();
   }
 
   private clearTimers() {
@@ -269,25 +303,230 @@ export class LanMultiplayerClient {
     window.clearTimeout(this.reconnectTimer);
   }
 
-  private openSocket() {
+  private installNativeEventHook() {
+    const win = window as unknown as { __carRoxLanNativeEvent?: (raw: string) => void };
+    win.__carRoxLanNativeEvent = (raw: string) => {
+      if (this.transport !== 'native-host' && this.transport !== 'native-peer') return;
+      let msg: IncomingLanMessage;
+      try {
+        msg = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (msg.type === '__native_error') {
+        this.clearTimers();
+        this.fatalError = true;
+        this.manualDisconnect = true;
+        this.transport = 'none';
+        this.setStatus('error', msg.message || 'Could not reach host.');
+        this.cb.onSelfId(null, '');
+        return;
+      }
+      if (msg.type === '__native_close') {
+        this.clearTimers();
+        this.transport = 'none';
+        this.selfId = null;
+        this.summaries.clear();
+        this.emitSummaries();
+        if (!this.fatalError) {
+          this.setStatus('disconnected');
+        }
+        this.cb.onSelfId(null, '');
+        return;
+      }
+      this.handleMessage(msg);
+    };
+  }
+
+  private buildJoinPayload(opts: JoinLanOptions): string {
+    const isOpenRoom = opts.open !== false && (opts.open === true || opts.room === OPEN_ROOM_CODE);
+    return JSON.stringify({
+      type: opts.mode === 'host' ? 'host' : 'join',
+      open: isOpenRoom,
+      strict: opts.mode === 'join' && !isOpenRoom,
+      room: isOpenRoom ? OPEN_ROOM_CODE : opts.room,
+      name: opts.name,
+      vehicleId: opts.vehicleId,
+      paintHex: opts.paintHex,
+      x: opts.x,
+      y: opts.y,
+      z: opts.z,
+      yaw: opts.yaw,
+    });
+  }
+
+  private handleMessage(msg: IncomingLanMessage) {
+    const opts = this.currentOptions;
+    if (!opts) return;
+
+    if (msg.type === 'error') {
+      this.clearTimers();
+      this.fatalError = true;
+      this.manualDisconnect = true;
+      this.setStatus('error', msg.message || 'Room error.');
+      this.closeTransportOnly();
+      return;
+    }
+
+    if (msg.type === 'welcome' && msg.id) {
+      this.clearTimers();
+      this.selfId = msg.id;
+      this.everConnected = true;
+      this.summaries.clear();
+      this.setStatus('connected', undefined, null);
+      this.cb.onSelfId(
+        msg.id,
+        msg.room || opts.room || OPEN_ROOM_CODE,
+        msg.role || (opts.mode === 'host' ? 'host' : 'guest'),
+      );
+      if (Array.isArray(msg.players)) {
+        for (const p of msg.players) {
+          if (p.id === msg.id) continue;
+          this.summaries.set(p.id, {
+            id: p.id,
+            name: p.name,
+            vehicleId: p.vehicleId,
+            paintHex: p.paintHex,
+            isHost: Boolean(p.isHost),
+          });
+          this.cb.onRemoteJoined(p);
+        }
+      }
+      this.emitSummaries();
+      return;
+    }
+
+    if (msg.type === 'player:joined' && msg.player) {
+      const p = msg.player;
+      if (p.id === this.selfId) return;
+      this.summaries.set(p.id, {
+        id: p.id,
+        name: p.name,
+        vehicleId: p.vehicleId,
+        paintHex: p.paintHex,
+        isHost: Boolean(p.isHost),
+      });
+      this.cb.onRemoteJoined(p);
+      this.emitSummaries();
+      return;
+    }
+
+    if (msg.type === 'player:state' && msg.player) {
+      const p = msg.player;
+      if (p.id === this.selfId) return;
+      if (!this.summaries.has(p.id)) {
+        this.summaries.set(p.id, {
+          id: p.id,
+          name: p.name,
+          vehicleId: p.vehicleId,
+          paintHex: p.paintHex,
+        });
+        this.cb.onRemoteJoined(p);
+        this.emitSummaries();
+      } else {
+        this.cb.onRemoteState(p);
+      }
+      return;
+    }
+
+    if (msg.type === 'player:meta' && msg.id) {
+      if (msg.id === this.selfId) return;
+      const existing = this.summaries.get(msg.id);
+      const name = msg.name ?? existing?.name ?? 'Driver';
+      const vehicleId = msg.vehicleId ?? existing?.vehicleId ?? 'coupe';
+      const paintHex = msg.paintHex ?? existing?.paintHex ?? '#e13b2f';
+      this.summaries.set(msg.id, {
+        id: msg.id,
+        name,
+        vehicleId,
+        paintHex,
+        isHost: existing?.isHost,
+      });
+      this.cb.onRemoteMeta(msg.id, name, vehicleId, paintHex);
+      this.emitSummaries();
+      return;
+    }
+
+    if (msg.type === 'player:left' && msg.id) {
+      this.summaries.delete(msg.id);
+      if (msg.hostId && this.summaries.has(msg.hostId)) {
+        const nextHost = this.summaries.get(msg.hostId)!;
+        this.summaries.set(msg.hostId, { ...nextHost, isHost: true });
+      }
+      this.cb.onRemoteLeft(msg.id);
+      this.emitSummaries();
+    }
+  }
+
+  private openConnection() {
     const opts = this.currentOptions;
     if (!opts) return;
 
     this.clearTimers();
+    const bridge = getNativeBridge();
+    const usingRelay = isOnlineRelayUrl(opts.hostUrl);
 
-    // Auto-start embedded Android phone LAN server when hosting locally on Android!
-    if (opts.mode === 'host' && isNativeAndroidLanHostAvailable() && !isOnlineRelayUrl(opts.hostUrl)) {
-      const started = startNativeAndroidLanServer();
-      if (!started || !started.ok) {
+    // 1. Android APK HOST -> direct in-process Java server (bypasses WebView loopback completely!)
+    if (opts.mode === 'host' && !usingRelay && bridge?.hostConnect) {
+      this.installNativeEventHook();
+      this.transport = 'native-host';
+      this.setStatus('connecting', undefined, 'host');
+      this.connectTimer = window.setTimeout(() => {
+        if (this.status !== 'connecting' || this.transport !== 'native-host') return;
         this.fatalError = true;
+        this.setStatus('error', 'Phone host server timed out. Please try again.');
+        this.closeTransportOnly();
+      }, 6000);
+      try {
+        bridge.hostConnect(this.buildJoinPayload(opts));
+      } catch (err) {
+        this.clearTimers();
+        this.fatalError = true;
+        this.transport = 'none';
         this.setStatus(
           'error',
-          started?.error || 'Could not start Wi-Fi host server on this phone.',
+          err instanceof Error ? err.message : 'Failed to start phone host server.',
         );
-        return;
       }
+      return;
     }
 
+    // 2. Android APK JOIN (Wi-Fi / Hotspot LAN IP) -> native Java TCP WebSocket client (bypasses WebView ws:// blocks!)
+    if (opts.mode === 'join' && !usingRelay && opts.hostUrl?.trim() && bridge?.peerConnect) {
+      const { host, port } = parseHostAndPort(opts.hostUrl);
+      if (!host) {
+        this.fatalError = true;
+        this.setStatus('error', 'Invalid Host IP address.');
+        return;
+      }
+      this.installNativeEventHook();
+      this.transport = 'native-peer';
+      this.setStatus('connecting', undefined, 'join');
+      this.connectTimer = window.setTimeout(() => {
+        if (this.status !== 'connecting' || this.transport !== 'native-peer') return;
+        this.fatalError = true;
+        this.manualDisconnect = true;
+        this.setStatus(
+          'error',
+          `Timed out reaching ${host}:${port}. Check same Wi-Fi/Hotspot and that Host is open.`,
+        );
+        this.closeTransportOnly();
+      }, 6500);
+      try {
+        bridge.peerConnect(host, port, this.buildJoinPayload(opts));
+      } catch (err) {
+        this.clearTimers();
+        this.fatalError = true;
+        this.transport = 'none';
+        this.setStatus(
+          'error',
+          err instanceof Error ? err.message : `Could not reach ${host}:${port}.`,
+        );
+      }
+      return;
+    }
+
+    // 3. Fallback / PC / Web / Online Relay (standard WebSocket)
     let url = '';
     try {
       url = buildWsUrl(opts.hostUrl, opts.mode);
@@ -306,6 +545,7 @@ export class LanMultiplayerClient {
       return;
     }
 
+    this.transport = 'ws';
     this.setStatus('connecting', undefined, opts.mode);
 
     let ws: WebSocket;
@@ -313,19 +553,19 @@ export class LanMultiplayerClient {
       ws = new WebSocket(url);
     } catch {
       this.fatalError = true;
+      this.transport = 'none';
       this.setStatus('error', `Could not connect to ${opts.hostUrl || 'local server'}.`);
       return;
     }
     this.ws = ws;
 
-    // 6-second timeout so Hosting / Joining never gets stuck spinning forever
     this.connectTimer = window.setTimeout(() => {
       if (this.ws !== ws || this.status !== 'connecting') return;
       this.fatalError = true;
       this.manualDisconnect = true;
       this.setStatus(
         'error',
-        isOnlineRelayUrl(opts.hostUrl)
+        usingRelay
           ? 'Online Relay did not respond. Publish the web app first, or host on Wi-Fi / Hotspot.'
           : opts.hostUrl
             ? `Timed out reaching ${opts.hostUrl}. Make sure both devices share the same Wi-Fi/Hotspot (and allow port 3000 in PC Firewall).`
@@ -338,151 +578,21 @@ export class LanMultiplayerClient {
       }
     }, 6000);
 
-    const isOpenRoom = opts.open !== false && (opts.open === true || opts.room === OPEN_ROOM_CODE);
-
     ws.onopen = () => {
       if (this.ws !== ws) return;
       window.clearTimeout(this.connectTimer);
-      ws.send(
-        JSON.stringify({
-          type: opts.mode === 'host' ? 'host' : 'join',
-          open: isOpenRoom,
-          strict: opts.mode === 'join' && !isOpenRoom,
-          room: isOpenRoom ? OPEN_ROOM_CODE : opts.room,
-          name: opts.name,
-          vehicleId: opts.vehicleId,
-          paintHex: opts.paintHex,
-          x: opts.x,
-          y: opts.y,
-          z: opts.z,
-          yaw: opts.yaw,
-        }),
-      );
+      ws.send(this.buildJoinPayload(opts));
     };
 
     ws.onmessage = (event) => {
       if (this.ws !== ws) return;
-      let msg: {
-        type: string;
-        id?: string;
-        hostId?: string;
-        role?: 'host' | 'guest';
-        room?: string;
-        open?: boolean;
-        message?: string;
-        players?: (RemotePlayerState & { isHost?: boolean })[];
-        player?: RemotePlayerState & { isHost?: boolean };
-        name?: string;
-        vehicleId?: VehicleId;
-        paintHex?: string;
-      };
+      let msg: IncomingLanMessage;
       try {
         msg = JSON.parse(String(event.data));
       } catch {
         return;
       }
-
-      if (msg.type === 'error') {
-        this.clearTimers();
-        this.fatalError = true;
-        this.manualDisconnect = true;
-        this.setStatus('error', msg.message || 'Room error.');
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-        return;
-      }
-
-      if (msg.type === 'welcome' && msg.id) {
-        this.clearTimers();
-        this.selfId = msg.id;
-        this.everConnected = true;
-        this.summaries.clear();
-        this.setStatus('connected', undefined, null);
-        this.cb.onSelfId(
-          msg.id,
-          msg.room || opts.room || OPEN_ROOM_CODE,
-          msg.role || (opts.mode === 'host' ? 'host' : 'guest'),
-        );
-        if (Array.isArray(msg.players)) {
-          for (const p of msg.players) {
-            if (p.id === msg.id) continue;
-            this.summaries.set(p.id, {
-              id: p.id,
-              name: p.name,
-              vehicleId: p.vehicleId,
-              paintHex: p.paintHex,
-              isHost: Boolean(p.isHost),
-            });
-            this.cb.onRemoteJoined(p);
-          }
-        }
-        this.emitSummaries();
-        return;
-      }
-
-      if (msg.type === 'player:joined' && msg.player) {
-        const p = msg.player;
-        if (p.id === this.selfId) return;
-        this.summaries.set(p.id, {
-          id: p.id,
-          name: p.name,
-          vehicleId: p.vehicleId,
-          paintHex: p.paintHex,
-          isHost: Boolean(p.isHost),
-        });
-        this.cb.onRemoteJoined(p);
-        this.emitSummaries();
-        return;
-      }
-
-      if (msg.type === 'player:state' && msg.player) {
-        const p = msg.player;
-        if (p.id === this.selfId) return;
-        if (!this.summaries.has(p.id)) {
-          this.summaries.set(p.id, {
-            id: p.id,
-            name: p.name,
-            vehicleId: p.vehicleId,
-            paintHex: p.paintHex,
-          });
-          this.cb.onRemoteJoined(p);
-          this.emitSummaries();
-        } else {
-          this.cb.onRemoteState(p);
-        }
-        return;
-      }
-
-      if (msg.type === 'player:meta' && msg.id) {
-        if (msg.id === this.selfId) return;
-        const existing = this.summaries.get(msg.id);
-        const name = msg.name ?? existing?.name ?? 'Driver';
-        const vehicleId = msg.vehicleId ?? existing?.vehicleId ?? 'coupe';
-        const paintHex = msg.paintHex ?? existing?.paintHex ?? '#e13b2f';
-        this.summaries.set(msg.id, {
-          id: msg.id,
-          name,
-          vehicleId,
-          paintHex,
-          isHost: existing?.isHost,
-        });
-        this.cb.onRemoteMeta(msg.id, name, vehicleId, paintHex);
-        this.emitSummaries();
-        return;
-      }
-
-      if (msg.type === 'player:left' && msg.id) {
-        this.summaries.delete(msg.id);
-        if (msg.hostId && this.summaries.has(msg.hostId)) {
-          const nextHost = this.summaries.get(msg.hostId)!;
-          this.summaries.set(msg.hostId, { ...nextHost, isHost: true });
-        }
-        this.cb.onRemoteLeft(msg.id);
-        this.emitSummaries();
-      }
+      this.handleMessage(msg);
     };
 
     ws.onerror = () => {
@@ -493,7 +603,7 @@ export class LanMultiplayerClient {
         this.manualDisconnect = true;
         this.setStatus(
           'error',
-          isOnlineRelayUrl(opts.hostUrl)
+          usingRelay
             ? 'Cannot reach the Online Relay. Publish the web app first, or host directly on Wi-Fi / Hotspot.'
             : opts.hostUrl
               ? `Cannot reach ${opts.hostUrl}. Check same Wi-Fi/Hotspot, host is running, and PC Firewall allows port 3000.`
@@ -506,6 +616,7 @@ export class LanMultiplayerClient {
       if (this.ws !== ws) return;
       this.clearTimers();
       this.ws = null;
+      this.transport = 'none';
       this.selfId = null;
       this.summaries.clear();
       this.emitSummaries();
@@ -520,11 +631,48 @@ export class LanMultiplayerClient {
         this.setStatus('connecting', 'Reconnecting...', this.currentOptions.mode);
         this.reconnectTimer = window.setTimeout(() => {
           if (!this.manualDisconnect && this.currentOptions) {
-            this.openSocket();
+            this.openConnection();
           }
         }, 2500);
       }
     };
+  }
+
+  private sendRaw(jsonStr: string) {
+    const bridge = getNativeBridge();
+    if (this.transport === 'native-host') {
+      bridge?.hostSend?.(jsonStr);
+      return;
+    }
+    if (this.transport === 'native-peer') {
+      bridge?.peerSend?.(jsonStr);
+      return;
+    }
+    if (this.transport === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(jsonStr);
+    }
+  }
+
+  private closeTransportOnly() {
+    const bridge = getNativeBridge();
+    const prev = this.transport;
+    this.transport = 'none';
+    if (prev === 'native-host') {
+      bridge?.hostDisconnect?.();
+    } else if (prev === 'native-peer') {
+      bridge?.peerDisconnect?.();
+    }
+    if (this.ws) {
+      try {
+        if (this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(JSON.stringify({ type: 'leave' }));
+        }
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
   }
 
   public sendState(payload: {
@@ -541,11 +689,11 @@ export class LanMultiplayerClient {
     headlights: boolean;
     wheelSpin: number;
   }) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (this.transport === 'none' || this.status !== 'connected') return;
     const now = performance.now();
     if (now - this.lastSendTime < 55) return;
     this.lastSendTime = now;
-    this.ws.send(JSON.stringify({ type: 'state', ...payload }));
+    this.sendRaw(JSON.stringify({ type: 'state', ...payload }));
   }
 
   public sendMeta(meta: { name?: string; vehicleId?: VehicleId; paintHex?: string }) {
@@ -554,8 +702,8 @@ export class LanMultiplayerClient {
       if (meta.vehicleId !== undefined) this.currentOptions.vehicleId = meta.vehicleId;
       if (meta.paintHex !== undefined) this.currentOptions.paintHex = meta.paintHex;
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: 'meta', ...meta }));
+    if (this.transport === 'none' || this.status !== 'connected') return;
+    this.sendRaw(JSON.stringify({ type: 'meta', ...meta }));
   }
 
   public disconnect(notify = true) {
@@ -563,17 +711,7 @@ export class LanMultiplayerClient {
     this.fatalError = false;
     this.everConnected = false;
     this.clearTimers();
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({ type: 'leave' }));
-        }
-        this.ws.close();
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
+    this.closeTransportOnly();
     this.selfId = null;
     this.summaries.clear();
     if (notify) {
