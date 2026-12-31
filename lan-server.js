@@ -1,14 +1,16 @@
 import os from 'os';
+import dgram from 'dgram';
 import { WebSocketServer } from 'ws';
 
 const VALID_VEHICLES = new Set(['coupe', 'offroad', 'pickup']);
+const DISCOVERY_PORT = 3001;
 
 function sanitizeRoom(raw) {
-  const cleaned = String(raw || 'MAIN')
+  const cleaned = String(raw || 'OPEN')
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '')
     .slice(0, 16);
-  return cleaned || 'MAIN';
+  return cleaned || 'OPEN';
 }
 
 function sanitizeName(raw) {
@@ -76,6 +78,7 @@ export function attachLanServer(httpServer, options = {}) {
   };
 
   const roomHosts = new Map(); // roomId -> clientId
+  const roomMeta = new Map(); // roomId -> { open: boolean }
 
   const removeClient = (client) => {
     if (!client.room) return;
@@ -96,6 +99,7 @@ export function attachLanServer(httpServer, options = {}) {
     if (room.size === 0) {
       rooms.delete(roomId);
       roomHosts.delete(roomId);
+      roomMeta.delete(roomId);
     }
     client.room = null;
   };
@@ -109,6 +113,7 @@ export function attachLanServer(httpServer, options = {}) {
         room: roomId,
         count: room.size,
         hostName: host?.state?.name || 'Host',
+        open: roomId === 'OPEN' || Boolean(roomMeta.get(roomId)?.open),
       });
     }
     return list;
@@ -161,10 +166,11 @@ export function attachLanServer(httpServer, options = {}) {
           removeClient(client);
         }
         const isHosting = msg.type === 'host';
-        const roomId = sanitizeRoom(msg.room);
+        const roomId = sanitizeRoom(msg.open ? 'OPEN' : msg.room);
+        const isOpenRoom = roomId === 'OPEN' || Boolean(msg.open);
         const existingRoom = rooms.get(roomId);
 
-        if (!isHosting && msg.strict === true && (!existingRoom || existingRoom.size === 0)) {
+        if (!isHosting && !isOpenRoom && msg.strict === true && (!existingRoom || existingRoom.size === 0)) {
           if (ws.readyState === 1) {
             ws.send(
               JSON.stringify({
@@ -191,6 +197,7 @@ export function attachLanServer(httpServer, options = {}) {
         const room = getRoom(roomId);
         if (isHosting || !roomHosts.has(roomId)) {
           roomHosts.set(roomId, client.id);
+          roomMeta.set(roomId, { open: isOpenRoom });
         }
         room.set(client.id, client);
 
@@ -207,6 +214,7 @@ export function attachLanServer(httpServer, options = {}) {
               type: 'welcome',
               id: client.id,
               room: roomId,
+              open: isOpenRoom,
               role: client.id === hostId ? 'host' : 'guest',
               hostId,
               players: existingPlayers,
@@ -298,8 +306,78 @@ export function attachLanServer(httpServer, options = {}) {
     }
   }, 25000);
 
+  // Optional UDP broadcast beacon so Android/PC devices on the same Wi-Fi auto-discover this host
+  let beaconSocket = null;
+  let beaconTimer = null;
+  if (options.enableDiscovery) {
+    try {
+      beaconSocket = dgram.createSocket('udp4');
+      beaconSocket.on('error', () => {});
+      beaconSocket.bind(() => {
+        try {
+          beaconSocket.setBroadcast(true);
+        } catch {
+          // ignore
+        }
+      });
+      const port = options.port || 3000;
+      beaconTimer = setInterval(() => {
+        const summaries = getRoomSummaries();
+        if (summaries.length === 0) return;
+        const ips = getLocalLanAddresses();
+        const primaryIp = ips[0] || '';
+        if (!primaryIp) return;
+        for (const summary of summaries) {
+          const buf = Buffer.from(
+            JSON.stringify({
+              app: 'car-rox',
+              ip: primaryIp,
+              port,
+              room: summary.room,
+              hostName: summary.hostName,
+              count: summary.count,
+              open: summary.open,
+            }),
+          );
+          try {
+            beaconSocket.send(buf, 0, buf.length, DISCOVERY_PORT, '255.255.255.255');
+          } catch {
+            // ignore
+          }
+          const parts = primaryIp.split('.');
+          if (parts.length === 4) {
+            const subBcast = `${parts[0]}.${parts[1]}.${parts[2]}.255`;
+            try {
+              beaconSocket.send(buf, 0, buf.length, DISCOVERY_PORT, subBcast);
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }, 1200);
+    } catch {
+      beaconSocket = null;
+    }
+  }
+
+  const cleanupBeacon = () => {
+    if (beaconTimer) {
+      clearInterval(beaconTimer);
+      beaconTimer = null;
+    }
+    if (beaconSocket) {
+      try {
+        beaconSocket.close();
+      } catch {
+        // ignore
+      }
+      beaconSocket = null;
+    }
+  };
+
   wss.on('close', () => {
     clearInterval(heartbeat);
+    cleanupBeacon();
   });
 
   return {
@@ -307,6 +385,7 @@ export function attachLanServer(httpServer, options = {}) {
     getRoomSummaries,
     close: () => {
       clearInterval(heartbeat);
+      cleanupBeacon();
       wss.close();
     },
   };

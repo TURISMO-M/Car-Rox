@@ -85,7 +85,7 @@ async function startEmbeddedLanServer() {
     const lanModPath = path.join(__dirname, '..', 'lan-server.js');
     if (fs.existsSync(lanModPath)) {
       const { attachLanServer } = await import(pathToFileURL(lanModPath).href);
-      lanRef = attachLanServer(server, { path: '/ws' });
+      lanRef = attachLanServer(server, { path: '/ws', port: LAN_PORT, enableDiscovery: true });
     }
   } catch (err) {
     console.warn('Could not attach WebSocket LAN server:', err?.message || err);

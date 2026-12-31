@@ -59,7 +59,7 @@ jobs:
             npx cap add android
           fi
 
-      - name: Configure Android manifest for landscape fullscreen gameplay
+      - name: Configure Android manifest for fullscreen and Wi-Fi LAN hosting
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
@@ -72,20 +72,918 @@ jobs:
             if ! grep -q 'android:usesCleartextTraffic' "$MANIFEST"; then
               sed -i 's/<application/<application\n        android:usesCleartextTraffic="true"/g' "$MANIFEST"
             fi
+            for PERM in android.permission.INTERNET android.permission.ACCESS_NETWORK_STATE android.permission.ACCESS_WIFI_STATE android.permission.CHANGE_WIFI_MULTICAST_STATE; do
+              if ! grep -q "$PERM" "$MANIFEST"; then
+                sed -i "s|<application|<uses-permission android:name=\"$PERM\" />\n    <application|" "$MANIFEST"
+              fi
+            done
           fi
 
-      - name: Enable true sticky immersive fullscreen and native exit bridge
+      - name: Install native fullscreen, exit bridge, and embedded Android LAN host server
         run: |
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
-            sed -i 's/versionCode [0-9]*/versionCode 12/' "$GRADLE_FILE"
-            sed -i 's/versionName "[^"]*"/versionName "0.12"/' "$GRADLE_FILE"
+            sed -i 's/versionCode [0-9]*/versionCode 13/' "$GRADLE_FILE"
+            sed -i 's/versionName "[^"]*"/versionName "0.13"/' "$GRADLE_FILE"
           fi
+
           MAIN_JAVA=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
           if [ -n "$MAIN_JAVA" ]; then
             PKG=$(grep -m1 '^package ' "$MAIN_JAVA" | sed 's/package //;s/;//' | tr -d '\r ')
-            cat <<EOF > "$MAIN_JAVA"
-          package $PKG;
+            JAVA_DIR=$(dirname "$MAIN_JAVA")
+            LAN_JAVA="$JAVA_DIR/CarRoxLanServer.java"
+
+            cat <<'JAVA_EOF' > "$LAN_JAVA"
+          package __PKG__;
+
+          import android.content.Context;
+          import android.net.wifi.WifiManager;
+          import android.util.Base64;
+          import java.io.BufferedInputStream;
+          import java.io.ByteArrayOutputStream;
+          import java.io.DataInputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.DatagramPacket;
+          import java.net.DatagramSocket;
+          import java.net.HttpURLConnection;
+          import java.net.Inet4Address;
+          import java.net.InetAddress;
+          import java.net.InetSocketAddress;
+          import java.net.InterfaceAddress;
+          import java.net.NetworkInterface;
+          import java.net.ServerSocket;
+          import java.net.Socket;
+          import java.net.SocketTimeoutException;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Enumeration;
+          import java.util.HashMap;
+          import java.util.LinkedHashMap;
+          import java.util.LinkedHashSet;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+          import java.util.concurrent.atomic.AtomicBoolean;
+          import java.util.concurrent.atomic.AtomicInteger;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class CarRoxLanServer {
+              public static final int PORT = 3000;
+              public static final int DISCOVERY_PORT = 3001;
+              private static final String WS_GUID = "258EAFA5-E914-47DA-95AB-C5AB0DC85B11";
+
+              private static final AtomicBoolean running = new AtomicBoolean(false);
+              private static final AtomicInteger nextClientId = new AtomicInteger(1);
+              private static final Object roomLock = new Object();
+
+              private static ServerSocket serverSocket = null;
+              private static DatagramSocket beaconSocket = null;
+              private static Thread acceptThread = null;
+              private static Thread beaconThread = null;
+              private static WifiManager.MulticastLock multicastLock = null;
+              private static ExecutorService pool = null;
+
+              private static final Map<String, Map<String, Client>> rooms = new ConcurrentHashMap<>();
+              private static final Map<String, String> roomHosts = new ConcurrentHashMap<>();
+              private static final Map<String, Boolean> roomOpenFlags = new ConcurrentHashMap<>();
+
+              public interface ScanCallback {
+                  void onComplete(String jsonArray);
+              }
+
+              private static class Client {
+                  final String id;
+                  final Socket socket;
+                  final OutputStream out;
+                  volatile String room = null;
+                  volatile String name = "Driver";
+                  volatile String vehicleId = "coupe";
+                  volatile String paintHex = "#e13b2f";
+                  volatile double x = 154, y = 0.7, z = 72, yaw = 0, pitch = 0, roll = 0;
+                  volatile double steerAngle = 0, speedKmh = 0, wheelSpin = 0;
+                  volatile boolean braking = false, reversing = false, headlights = false;
+                  volatile long ts = System.currentTimeMillis();
+
+                  Client(String id, Socket socket, OutputStream out) {
+                      this.id = id;
+                      this.socket = socket;
+                      this.out = out;
+                  }
+
+                  JSONObject toPlayerJson(boolean isHost) {
+                      JSONObject o = new JSONObject();
+                      try {
+                          o.put("id", id);
+                          o.put("name", name);
+                          o.put("room", room != null ? room : "OPEN");
+                          o.put("vehicleId", vehicleId);
+                          o.put("paintHex", paintHex);
+                          o.put("x", x);
+                          o.put("y", y);
+                          o.put("z", z);
+                          o.put("yaw", yaw);
+                          o.put("pitch", pitch);
+                          o.put("roll", roll);
+                          o.put("steerAngle", steerAngle);
+                          o.put("speedKmh", speedKmh);
+                          o.put("braking", braking);
+                          o.put("reversing", reversing);
+                          o.put("headlights", headlights);
+                          o.put("wheelSpin", wheelSpin);
+                          o.put("ts", ts);
+                          o.put("isHost", isHost);
+                      } catch (Exception ignored) {}
+                      return o;
+                  }
+
+                  void sendText(String text) {
+                      byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+                      synchronized (out) {
+                          try {
+                              out.write(0x81);
+                              if (payload.length < 126) {
+                                  out.write(payload.length);
+                              } else if (payload.length <= 65535) {
+                                  out.write(126);
+                                  out.write((payload.length >> 8) & 0xFF);
+                                  out.write(payload.length & 0xFF);
+                              } else {
+                                  out.write(127);
+                                  long len = payload.length;
+                                  for (int i = 7; i >= 0; i--) {
+                                      out.write((int) ((len >> (8 * i)) & 0xFF));
+                                  }
+                              }
+                              out.write(payload);
+                              out.flush();
+                          } catch (Exception ignored) {}
+                      }
+                  }
+
+                  void sendPong(byte[] data) {
+                      synchronized (out) {
+                          try {
+                              out.write(0x8A);
+                              int len = Math.min(data.length, 125);
+                              out.write(len);
+                              if (len > 0) out.write(data, 0, len);
+                              out.flush();
+                          } catch (Exception ignored) {}
+                      }
+                  }
+              }
+
+              public static synchronized String start(Context context) {
+                  JSONObject resp = new JSONObject();
+                  try {
+                      if (running.get() && serverSocket != null && !serverSocket.isClosed()) {
+                          List<String> ips = getLocalIps();
+                          resp.put("ok", true);
+                          resp.put("running", true);
+                          resp.put("port", PORT);
+                          resp.put("ips", new JSONArray(ips));
+                          resp.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
+                          return resp.toString();
+                      }
+
+                      acquireMulticastLock(context);
+                      ServerSocket ss = new ServerSocket();
+                      ss.setReuseAddress(true);
+                      ss.bind(new InetSocketAddress("0.0.0.0", PORT));
+                      serverSocket = ss;
+                      pool = Executors.newCachedThreadPool();
+                      running.set(true);
+
+                      acceptThread = new Thread(() -> {
+                          while (running.get()) {
+                              try {
+                                  Socket clientSock = ss.accept();
+                                  clientSock.setTcpNoDelay(true);
+                                  ExecutorService p = pool;
+                                  if (p != null && !p.isShutdown()) {
+                                      p.execute(() -> handleConnection(clientSock));
+                                  } else {
+                                      clientSock.close();
+                                  }
+                              } catch (IOException e) {
+                                  if (!running.get()) break;
+                              }
+                          }
+                      }, "CarRoxLanAccept");
+                      acceptThread.setDaemon(true);
+                      acceptThread.start();
+
+                      beaconThread = new Thread(CarRoxLanServer::runBeaconLoop, "CarRoxLanBeacon");
+                      beaconThread.setDaemon(true);
+                      beaconThread.start();
+
+                      List<String> ips = getLocalIps();
+                      resp.put("ok", true);
+                      resp.put("running", true);
+                      resp.put("port", PORT);
+                      resp.put("ips", new JSONArray(ips));
+                      resp.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
+                  } catch (Exception e) {
+                      stop();
+                      try {
+                          resp.put("ok", false);
+                          resp.put("port", PORT);
+                          resp.put("ips", new JSONArray());
+                          resp.put("primaryIp", "");
+                          resp.put("error", e.getMessage() != null ? e.getMessage() : "Could not bind port 3000");
+                      } catch (Exception ignored) {}
+                  }
+                  return resp.toString();
+              }
+
+              public static synchronized void stop() {
+                  running.set(false);
+                  if (serverSocket != null) {
+                      try { serverSocket.close(); } catch (Exception ignored) {}
+                      serverSocket = null;
+                  }
+                  if (beaconSocket != null) {
+                      try { beaconSocket.close(); } catch (Exception ignored) {}
+                      beaconSocket = null;
+                  }
+                  if (pool != null) {
+                      try { pool.shutdownNow(); } catch (Exception ignored) {}
+                      pool = null;
+                  }
+                  synchronized (roomLock) {
+                      for (Map<String, Client> room : rooms.values()) {
+                          for (Client c : room.values()) {
+                              try { c.socket.close(); } catch (Exception ignored) {}
+                          }
+                      }
+                      rooms.clear();
+                      roomHosts.clear();
+                      roomOpenFlags.clear();
+                  }
+                  releaseMulticastLock();
+              }
+
+              public static String getLanInfoJson() {
+                  JSONObject out = new JSONObject();
+                  try {
+                      List<String> ips = getLocalIps();
+                      out.put("running", running.get());
+                      out.put("port", PORT);
+                      out.put("ips", new JSONArray(ips));
+                      out.put("primaryIp", ips.isEmpty() ? "127.0.0.1" : ips.get(0));
+                      out.put("rooms", buildRoomSummaries());
+                  } catch (Exception ignored) {}
+                  return out.toString();
+              }
+
+              private static JSONArray buildRoomSummaries() {
+                  JSONArray arr = new JSONArray();
+                  synchronized (roomLock) {
+                      for (Map.Entry<String, Map<String, Client>> entry : rooms.entrySet()) {
+                          String roomId = entry.getKey();
+                          Map<String, Client> room = entry.getValue();
+                          if (room == null || room.isEmpty()) continue;
+                          String hostId = roomHosts.get(roomId);
+                          Client host = hostId != null ? room.get(hostId) : null;
+                          if (host == null) host = room.values().iterator().next();
+                          JSONObject o = new JSONObject();
+                          try {
+                              o.put("room", roomId);
+                              o.put("count", room.size());
+                              o.put("hostName", host != null ? host.name : "Host");
+                              o.put("open", "OPEN".equals(roomId) || Boolean.TRUE.equals(roomOpenFlags.get(roomId)));
+                              arr.put(o);
+                          } catch (Exception ignored) {}
+                      }
+                  }
+                  return arr;
+              }
+
+              private static void runBeaconLoop() {
+                  try {
+                      DatagramSocket ds = new DatagramSocket();
+                      ds.setBroadcast(true);
+                      beaconSocket = ds;
+                      while (running.get()) {
+                          JSONArray summaries = buildRoomSummaries();
+                          List<String> ips = getLocalIps();
+                          if (summaries.length() > 0 && !ips.isEmpty()) {
+                              String primaryIp = ips.get(0);
+                              List<InetAddress> targets = getBroadcastTargets(ips);
+                              for (int i = 0; i < summaries.length(); i++) {
+                                  JSONObject s = summaries.optJSONObject(i);
+                                  if (s == null) continue;
+                                  JSONObject beacon = new JSONObject();
+                                  beacon.put("app", "car-rox");
+                                  beacon.put("ip", primaryIp);
+                                  beacon.put("port", PORT);
+                                  beacon.put("room", s.optString("room", "OPEN"));
+                                  beacon.put("hostName", s.optString("hostName", "Host"));
+                                  beacon.put("count", s.optInt("count", 1));
+                                  beacon.put("open", s.optBoolean("open", true));
+                                  byte[] data = beacon.toString().getBytes(StandardCharsets.UTF_8);
+                                  for (InetAddress target : targets) {
+                                      try {
+                                          ds.send(new DatagramPacket(data, data.length, target, DISCOVERY_PORT));
+                                      } catch (Exception ignored) {}
+                                  }
+                              }
+                          }
+                          Thread.sleep(1200);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              public static void scanAsync(Context context, ScanCallback callback) {
+                  Thread t = new Thread(() -> {
+                      Map<String, JSONObject> found = new LinkedHashMap<>();
+                      acquireMulticastLock(context);
+
+                      // 1. Fast UDP broadcast listen (picks up Android & PC hosts on same Wi-Fi / Hotspot)
+                      DatagramSocket ds = null;
+                      try {
+                          ds = new DatagramSocket(null);
+                          ds.setReuseAddress(true);
+                          ds.setBroadcast(true);
+                          ds.bind(new InetSocketAddress(DISCOVERY_PORT));
+                          ds.setSoTimeout(450);
+                          long end = System.currentTimeMillis() + 1400;
+                          byte[] buf = new byte[2048];
+                          while (System.currentTimeMillis() < end) {
+                              try {
+                                  DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                                  ds.receive(pkt);
+                                  String txt = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                                  JSONObject obj = new JSONObject(txt);
+                                  if (!"car-rox".equals(obj.optString("app"))) continue;
+                                  String ip = obj.optString("ip", "").trim();
+                                  if (ip.isEmpty() && pkt.getAddress() != null) {
+                                      ip = pkt.getAddress().getHostAddress();
+                                  }
+                                  if (ip == null || ip.isEmpty()) continue;
+                                  int port = obj.optInt("port", PORT);
+                                  String room = sanitizeRoom(obj.optString("room", "OPEN"));
+                                  JSONObject entry = new JSONObject();
+                                  entry.put("ip", ip);
+                                  entry.put("port", port);
+                                  entry.put("room", room);
+                                  entry.put("hostName", obj.optString("hostName", "Host"));
+                                  entry.put("count", obj.optInt("count", 1));
+                                  entry.put("open", obj.optBoolean("open", "OPEN".equals(room)));
+                                  found.put(ip + ":" + room, entry);
+                              } catch (SocketTimeoutException ignored) {
+                                  // keep scanning until deadline
+                              } catch (Exception ignored) {}
+                          }
+                      } catch (Exception ignored) {
+                      } finally {
+                          if (ds != null) {
+                              try { ds.close(); } catch (Exception ignored) {}
+                          }
+                      }
+
+                      // 2. Hotspot gateway (.1) HTTP probe fallback in case AP mode suppresses UDP broadcast
+                      List<String> localIps = getLocalIps();
+                      Set<String> probeIps = new LinkedHashSet<>();
+                      for (String ip : localIps) {
+                          int lastDot = ip.lastIndexOf('.');
+                          if (lastDot > 0) {
+                              probeIps.add(ip.substring(0, lastDot + 1) + "1");
+                          }
+                      }
+                      probeIps.add("192.168.43.1");
+                      for (String probeIp : probeIps) {
+                          if (localIps.contains(probeIp) && !running.get()) continue;
+                          try {
+                              URL url = new URL("http://" + probeIp + ":" + PORT + "/api/lan-info");
+                              HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                              conn.setConnectTimeout(450);
+                              conn.setReadTimeout(450);
+                              conn.setRequestMethod("GET");
+                              if (conn.getResponseCode() == 200) {
+                                  InputStream is = conn.getInputStream();
+                                  ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                                  byte[] tmp = new byte[1024];
+                                  int n;
+                                  while ((n = is.read(tmp)) != -1) bos.write(tmp, 0, n);
+                                  is.close();
+                                  JSONObject info = new JSONObject(bos.toString("UTF-8"));
+                                  JSONArray rms = info.optJSONArray("rooms");
+                                  if (rms != null) {
+                                      for (int i = 0; i < rms.length(); i++) {
+                                          JSONObject r = rms.optJSONObject(i);
+                                          if (r == null) continue;
+                                          String room = sanitizeRoom(r.optString("room", "OPEN"));
+                                          JSONObject entry = new JSONObject();
+                                          entry.put("ip", probeIp);
+                                          entry.put("port", info.optInt("port", PORT));
+                                          entry.put("room", room);
+                                          entry.put("hostName", r.optString("hostName", "Host"));
+                                          entry.put("count", r.optInt("count", 1));
+                                          entry.put("open", r.optBoolean("open", "OPEN".equals(room)));
+                                          found.put(probeIp + ":" + room, entry);
+                                      }
+                                  }
+                              }
+                              conn.disconnect();
+                          } catch (Exception ignored) {}
+                      }
+
+                      // 3. Also include local phone's own hosted rooms if running
+                      if (running.get() && !localIps.isEmpty()) {
+                          String selfIp = localIps.get(0);
+                          JSONArray selfRooms = buildRoomSummaries();
+                          for (int i = 0; i < selfRooms.length(); i++) {
+                              JSONObject r = selfRooms.optJSONObject(i);
+                              if (r == null) continue;
+                              String room = sanitizeRoom(r.optString("room", "OPEN"));
+                              try {
+                                  JSONObject entry = new JSONObject();
+                                  entry.put("ip", selfIp);
+                                  entry.put("port", PORT);
+                                  entry.put("room", room);
+                                  entry.put("hostName", r.optString("hostName", "You"));
+                                  entry.put("count", r.optInt("count", 1));
+                                  entry.put("open", r.optBoolean("open", "OPEN".equals(room)));
+                                  found.put(selfIp + ":" + room, entry);
+                              } catch (Exception ignored) {}
+                          }
+                      }
+
+                      JSONArray arr = new JSONArray();
+                      for (JSONObject item : found.values()) arr.put(item);
+                      callback.onComplete(arr.toString());
+                  }, "CarRoxLanScan");
+                  t.setDaemon(true);
+                  t.start();
+              }
+
+              private static void handleConnection(Socket socket) {
+                  Client client = null;
+                  try {
+                      socket.setSoTimeout(30000);
+                      BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+                      OutputStream out = socket.getOutputStream();
+
+                      String requestLine = readHttpLine(in);
+                      if (requestLine == null || requestLine.isEmpty()) return;
+                      String[] parts = requestLine.split(" ");
+                      String method = parts.length > 0 ? parts[0].toUpperCase(Locale.US) : "GET";
+                      String rawPath = parts.length > 1 ? parts[1] : "/";
+                      int qIdx = rawPath.indexOf('?');
+                      String path = qIdx >= 0 ? rawPath.substring(0, qIdx) : rawPath;
+
+                      Map<String, String> headers = new HashMap<>();
+                      String line;
+                      while ((line = readHttpLine(in)) != null && !line.isEmpty()) {
+                          int colon = line.indexOf(':');
+                          if (colon > 0) {
+                              headers.put(
+                                  line.substring(0, colon).trim().toLowerCase(Locale.US),
+                                  line.substring(colon + 1).trim()
+                              );
+                          }
+                      }
+
+                      if ("/api/lan-info".equals(path)) {
+                          if ("OPTIONS".equals(method)) {
+                              String resp = "HTTP/1.1 204 No Content\r\n"
+                                  + "Access-Control-Allow-Origin: *\r\n"
+                                  + "Access-Control-Allow-Methods: GET, OPTIONS\r\n"
+                                  + "Connection: close\r\n\r\n";
+                              out.write(resp.getBytes(StandardCharsets.UTF_8));
+                              out.flush();
+                              return;
+                          }
+                          byte[] body = getLanInfoJson().getBytes(StandardCharsets.UTF_8);
+                          String resp = "HTTP/1.1 200 OK\r\n"
+                              + "Content-Type: application/json\r\n"
+                              + "Access-Control-Allow-Origin: *\r\n"
+                              + "Content-Length: " + body.length + "\r\n"
+                              + "Connection: close\r\n\r\n";
+                          out.write(resp.getBytes(StandardCharsets.UTF_8));
+                          out.write(body);
+                          out.flush();
+                          return;
+                      }
+
+                      String upgrade = headers.get("upgrade");
+                      String wsKey = headers.get("sec-websocket-key");
+                      if (!"/ws".equals(path) || upgrade == null || !"websocket".equalsIgnoreCase(upgrade) || wsKey == null) {
+                          String resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\nCar-Rox LAN Host Running";
+                          out.write(resp.getBytes(StandardCharsets.UTF_8));
+                          out.flush();
+                          return;
+                      }
+
+                      String accept = Base64.encodeToString(
+                          MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).getBytes(StandardCharsets.UTF_8)),
+                          Base64.NO_WRAP
+                      );
+                      String handshake = "HTTP/1.1 101 Switching Protocols\r\n"
+                          + "Upgrade: websocket\r\n"
+                          + "Connection: Upgrade\r\n"
+                          + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+                      out.write(handshake.getBytes(StandardCharsets.UTF_8));
+                      out.flush();
+
+                      socket.setSoTimeout(0);
+                      client = new Client("p" + nextClientId.getAndIncrement() + "_" + Integer.toHexString((int) (System.nanoTime() & 0xFFFF)), socket, out);
+                      DataInputStream din = new DataInputStream(in);
+                      ByteArrayOutputStream fragBuf = new ByteArrayOutputStream();
+                      int fragOpcode = 0;
+
+                      while (running.get() && !socket.isClosed()) {
+                          int b1 = din.read();
+                          if (b1 == -1) break;
+                          int b2 = din.read();
+                          if (b2 == -1) break;
+
+                          boolean fin = (b1 & 0x80) != 0;
+                          int opcode = b1 & 0x0F;
+                          boolean masked = (b2 & 0x80) != 0;
+                          long len = b2 & 0x7F;
+                          if (len == 126) {
+                              len = din.readUnsignedShort();
+                          } else if (len == 127) {
+                              len = din.readLong();
+                          }
+                          if (len < 0 || len > 1024 * 1024) break;
+
+                          byte[] mask = new byte[4];
+                          if (masked) din.readFully(mask);
+                          byte[] payload = new byte[(int) len];
+                          if (len > 0) din.readFully(payload);
+                          if (masked) {
+                              for (int i = 0; i < payload.length; i++) {
+                                  payload[i] = (byte) (payload[i] ^ mask[i % 4]);
+                              }
+                          }
+
+                          if (opcode == 0x8) {
+                              break;
+                          } else if (opcode == 0x9) {
+                              client.sendPong(payload);
+                          } else if (opcode == 0xA) {
+                              // pong
+                          } else if (opcode == 0x1 || opcode == 0x0) {
+                              if (opcode == 0x1) {
+                                  fragBuf.reset();
+                                  fragOpcode = 0x1;
+                              }
+                              if (fragOpcode == 0x1) {
+                                  fragBuf.write(payload);
+                                  if (fin) {
+                                      String msgStr = fragBuf.toString("UTF-8");
+                                      fragBuf.reset();
+                                      fragOpcode = 0;
+                                      handleMessage(client, msgStr);
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  } finally {
+                      if (client != null) removeClient(client);
+                      try { socket.close(); } catch (Exception ignored) {}
+                  }
+              }
+
+              private static void handleMessage(Client client, String raw) {
+                  JSONObject msg;
+                  try {
+                      msg = new JSONObject(raw);
+                  } catch (Exception e) {
+                      return;
+                  }
+                  String type = msg.optString("type", "");
+                  if ("host".equals(type) || "join".equals(type)) {
+                      if (client.room != null) removeClient(client);
+                      boolean isHosting = "host".equals(type);
+                      boolean reqOpen = msg.optBoolean("open", false);
+                      String roomId = sanitizeRoom(reqOpen ? "OPEN" : msg.optString("room", "OPEN"));
+                      boolean isOpenRoom = "OPEN".equals(roomId) || reqOpen;
+
+                      JSONArray existingPlayers = new JSONArray();
+                      String hostId;
+                      synchronized (roomLock) {
+                          Map<String, Client> room = rooms.get(roomId);
+                          if (!isHosting && !isOpenRoom && msg.optBoolean("strict", false) && (room == null || room.isEmpty())) {
+                              JSONObject err = new JSONObject();
+                              try {
+                                  err.put("type", "error");
+                                  err.put("code", "ROOM_NOT_FOUND");
+                                  err.put("message", "Room " + roomId + " not found. Tap Host Room first.");
+                              } catch (Exception ignored) {}
+                              client.sendText(err.toString());
+                              return;
+                          }
+                          client.room = roomId;
+                          client.name = sanitizeName(msg.optString("name", "Driver"));
+                          client.vehicleId = sanitizeVehicle(msg.optString("vehicleId", "coupe"));
+                          client.paintHex = sanitizeHex(msg.optString("paintHex", "#e13b2f"));
+                          client.x = safeNum(msg.optDouble("x", 154), 154, 2000);
+                          client.y = safeNum(msg.optDouble("y", 0.7), 0.7, 200);
+                          client.z = safeNum(msg.optDouble("z", 72), 72, 2000);
+                          client.yaw = safeNum(msg.optDouble("yaw", 0), 0, 100);
+                          client.ts = System.currentTimeMillis();
+
+                          if (room == null) {
+                              room = new ConcurrentHashMap<>();
+                              rooms.put(roomId, room);
+                          }
+                          if (isHosting || !roomHosts.containsKey(roomId)) {
+                              roomHosts.put(roomId, client.id);
+                              roomOpenFlags.put(roomId, isOpenRoom);
+                          }
+                          room.put(client.id, client);
+                          hostId = roomHosts.get(roomId);
+                          if (hostId == null) hostId = client.id;
+
+                          for (Client peer : room.values()) {
+                              if (peer.id.equals(client.id)) continue;
+                              existingPlayers.put(peer.toPlayerJson(peer.id.equals(hostId)));
+                          }
+                      }
+
+                      JSONObject welcome = new JSONObject();
+                      try {
+                          welcome.put("type", "welcome");
+                          welcome.put("id", client.id);
+                          welcome.put("room", roomId);
+                          welcome.put("open", isOpenRoom);
+                          welcome.put("role", client.id.equals(hostId) ? "host" : "guest");
+                          welcome.put("hostId", hostId);
+                          welcome.put("players", existingPlayers);
+                      } catch (Exception ignored) {}
+                      client.sendText(welcome.toString());
+
+                      JSONObject joined = new JSONObject();
+                      try {
+                          joined.put("type", "player:joined");
+                          joined.put("player", client.toPlayerJson(client.id.equals(hostId)));
+                      } catch (Exception ignored) {}
+                      broadcast(roomId, joined.toString(), client.id);
+                      return;
+                  }
+
+                  String roomId = client.room;
+                  if (roomId == null) return;
+
+                  if ("state".equals(type)) {
+                      client.x = safeNum(msg.optDouble("x", client.x), client.x, 2000);
+                      client.y = safeNum(msg.optDouble("y", client.y), client.y, 200);
+                      client.z = safeNum(msg.optDouble("z", client.z), client.z, 2000);
+                      client.yaw = safeNum(msg.optDouble("yaw", client.yaw), client.yaw, 100);
+                      client.pitch = safeNum(msg.optDouble("pitch", 0), 0, 2);
+                      client.roll = safeNum(msg.optDouble("roll", 0), 0, 2);
+                      client.steerAngle = safeNum(msg.optDouble("steerAngle", 0), 0, 1.5);
+                      client.speedKmh = safeNum(msg.optDouble("speedKmh", 0), 0, 400);
+                      client.braking = msg.optBoolean("braking", false);
+                      client.reversing = msg.optBoolean("reversing", false);
+                      client.headlights = msg.optBoolean("headlights", false);
+                      client.wheelSpin = safeNum(msg.optDouble("wheelSpin", 0), 0, 1000000);
+                      client.ts = System.currentTimeMillis();
+
+                      JSONObject st = new JSONObject();
+                      try {
+                          st.put("type", "player:state");
+                          st.put("player", client.toPlayerJson(client.id.equals(roomHosts.get(roomId))));
+                      } catch (Exception ignored) {}
+                      broadcast(roomId, st.toString(), client.id);
+                      return;
+                  }
+
+                  if ("meta".equals(type)) {
+                      if (msg.has("name")) client.name = sanitizeName(msg.optString("name", client.name));
+                      if (msg.has("vehicleId")) client.vehicleId = sanitizeVehicle(msg.optString("vehicleId", client.vehicleId));
+                      if (msg.has("paintHex")) client.paintHex = sanitizeHex(msg.optString("paintHex", client.paintHex));
+                      JSONObject meta = new JSONObject();
+                      try {
+                          meta.put("type", "player:meta");
+                          meta.put("id", client.id);
+                          meta.put("name", client.name);
+                          meta.put("vehicleId", client.vehicleId);
+                          meta.put("paintHex", client.paintHex);
+                      } catch (Exception ignored) {}
+                      broadcast(roomId, meta.toString(), client.id);
+                      return;
+                  }
+
+                  if ("leave".equals(type)) {
+                      removeClient(client);
+                  }
+              }
+
+              private static void broadcast(String roomId, String payload, String excludeId) {
+                  List<Client> targets;
+                  synchronized (roomLock) {
+                      Map<String, Client> room = rooms.get(roomId);
+                      if (room == null) return;
+                      targets = new ArrayList<>(room.values());
+                  }
+                  for (Client peer : targets) {
+                      if (peer.id.equals(excludeId)) continue;
+                      peer.sendText(payload);
+                  }
+              }
+
+              private static void removeClient(Client client) {
+                  String roomId = client.room;
+                  if (roomId == null) return;
+                  client.room = null;
+                  String nextHostId = null;
+                  synchronized (roomLock) {
+                      Map<String, Client> room = rooms.get(roomId);
+                      if (room == null) return;
+                      room.remove(client.id);
+                      if (client.id.equals(roomHosts.get(roomId))) {
+                          if (!room.isEmpty()) {
+                              nextHostId = room.keySet().iterator().next();
+                              roomHosts.put(roomId, nextHostId);
+                          } else {
+                              roomHosts.remove(roomId);
+                          }
+                      } else {
+                          nextHostId = roomHosts.get(roomId);
+                      }
+                      if (room.isEmpty()) {
+                          rooms.remove(roomId);
+                          roomHosts.remove(roomId);
+                          roomOpenFlags.remove(roomId);
+                      }
+                  }
+                  JSONObject left = new JSONObject();
+                  try {
+                      left.put("type", "player:left");
+                      left.put("id", client.id);
+                      left.put("hostId", nextHostId != null ? nextHostId : JSONObject.NULL);
+                  } catch (Exception ignored) {}
+                  broadcast(roomId, left.toString(), client.id);
+              }
+
+              private static String readHttpLine(InputStream in) throws IOException {
+                  ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                  int c;
+                  while ((c = in.read()) != -1) {
+                      if (c == '\r') continue;
+                      if (c == '\n') break;
+                      buf.write(c);
+                      if (buf.size() > 8192) break;
+                  }
+                  if (c == -1 && buf.size() == 0) return null;
+                  return buf.toString("UTF-8");
+              }
+
+              private static void acquireMulticastLock(Context context) {
+                  if (context == null) return;
+                  try {
+                      if (multicastLock == null) {
+                          WifiManager wm = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                          if (wm != null) {
+                              multicastLock = wm.createMulticastLock("CarRoxLan");
+                              multicastLock.setReferenceCounted(false);
+                          }
+                      }
+                      if (multicastLock != null && !multicastLock.isHeld()) {
+                          multicastLock.acquire();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private static void releaseMulticastLock() {
+                  try {
+                      if (multicastLock != null && multicastLock.isHeld()) {
+                          multicastLock.release();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private static List<String> getLocalIps() {
+                  List<String> preferred = new ArrayList<>();
+                  List<String> fallback = new ArrayList<>();
+                  try {
+                      Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
+                      if (nics == null) return preferred;
+                      for (NetworkInterface nic : Collections.list(nics)) {
+                          if (!nic.isUp() || nic.isLoopback()) continue;
+                          String n = nic.getName() != null ? nic.getName().toLowerCase(Locale.US) : "";
+                          if (n.contains("rmnet") || n.contains("ccmni") || n.contains("tun") || n.contains("ppp") || n.contains("dummy")) {
+                              continue;
+                          }
+                          boolean isWifiOrAp = n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || n.startsWith("p2p") || n.startsWith("eth");
+                          for (InetAddress addr : Collections.list(nic.getInetAddresses())) {
+                              if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                                  String ip = addr.getHostAddress();
+                                  if (ip == null) continue;
+                                  if (isWifiOrAp || ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                                      if (!preferred.contains(ip)) preferred.add(ip);
+                                  } else {
+                                      if (!fallback.contains(ip)) fallback.add(ip);
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  preferred.addAll(fallback);
+                  return preferred;
+              }
+
+              private static List<InetAddress> getBroadcastTargets(List<String> localIps) {
+                  Set<String> addrStrings = new LinkedHashSet<>();
+                  addrStrings.add("255.255.255.255");
+                  try {
+                      Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
+                      if (nics != null) {
+                          for (NetworkInterface nic : Collections.list(nics)) {
+                              if (!nic.isUp() || nic.isLoopback()) continue;
+                              for (InterfaceAddress ia : nic.getInterfaceAddresses()) {
+                                  InetAddress b = ia.getBroadcast();
+                                  if (b instanceof Inet4Address && b.getHostAddress() != null) {
+                                      addrStrings.add(b.getHostAddress());
+                                  }
+                              }
+                          }
+                      }
+                  } catch (Exception ignored) {}
+                  for (String ip : localIps) {
+                      int lastDot = ip.lastIndexOf('.');
+                      if (lastDot > 0) {
+                          addrStrings.add(ip.substring(0, lastDot + 1) + "255");
+                      }
+                  }
+                  List<InetAddress> out = new ArrayList<>();
+                  for (String s : addrStrings) {
+                      try { out.add(InetAddress.getByName(s)); } catch (Exception ignored) {}
+                  }
+                  return out;
+              }
+
+              private static String sanitizeRoom(String raw) {
+                  if (raw == null) return "OPEN";
+                  String up = raw.toUpperCase(Locale.US);
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < up.length() && sb.length() < 16; i++) {
+                      char c = up.charAt(i);
+                      if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                          sb.append(c);
+                      }
+                  }
+                  return sb.length() == 0 ? "OPEN" : sb.toString();
+              }
+
+              private static String sanitizeName(String raw) {
+                  if (raw == null) return "Driver";
+                  StringBuilder sb = new StringBuilder();
+                  for (int i = 0; i < raw.length(); i++) {
+                      char c = raw.charAt(i);
+                      if (c == '<' || c == '>' || c == '&' || c == '"' || c == '\'' || c == '`') continue;
+                      sb.append(c);
+                  }
+                  String trimmed = sb.toString().trim();
+                  if (trimmed.length() > 18) trimmed = trimmed.substring(0, 18);
+                  return trimmed.isEmpty() ? "Driver" : trimmed;
+              }
+
+              private static String sanitizeVehicle(String raw) {
+                  if ("offroad".equals(raw) || "pickup".equals(raw)) return raw;
+                  return "coupe";
+              }
+
+              private static String sanitizeHex(String raw) {
+                  if (raw != null && raw.length() == 7 && raw.charAt(0) == '#') {
+                      for (int i = 1; i < 7; i++) {
+                          char c = raw.charAt(i);
+                          boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                          if (!ok) return "#e13b2f";
+                      }
+                      return raw;
+                  }
+                  return "#e13b2f";
+              }
+
+              private static double safeNum(double v, double fallback, double limit) {
+                  if (Double.isNaN(v) || Double.isInfinite(v)) return fallback;
+                  if (v < -limit) return -limit;
+                  if (v > limit) return limit;
+                  return v;
+              }
+          }
+          JAVA_EOF
+            sed -i "s/__PKG__/$PKG/" "$LAN_JAVA"
+
+            cat <<'JAVA_EOF' > "$MAIN_JAVA"
+          package __PKG__;
 
           import android.os.Build;
           import android.os.Bundle;
@@ -96,17 +994,48 @@ jobs:
           import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
+          import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
               public class CarRoxNativeBridge {
                   @JavascriptInterface
                   public void exitApp() {
                       runOnUiThread(() -> {
+                          CarRoxLanServer.stop();
                           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                               finishAndRemoveTask();
                           } else {
                               finishAffinity();
                           }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public String startLanServer() {
+                      return CarRoxLanServer.start(MainActivity.this);
+                  }
+
+                  @JavascriptInterface
+                  public void stopLanServer() {
+                      CarRoxLanServer.stop();
+                  }
+
+                  @JavascriptInterface
+                  public String getLanInfo() {
+                      return CarRoxLanServer.getLanInfoJson();
+                  }
+
+                  @JavascriptInterface
+                  public void scanLanHosts(final String callbackName) {
+                      if (callbackName == null || !callbackName.matches("^[a-zA-Z0-9_]+$")) return;
+                      CarRoxLanServer.scanAsync(MainActivity.this, (jsonArrayStr) -> {
+                          runOnUiThread(() -> {
+                              if (MainActivity.this.bridge != null && MainActivity.this.bridge.getWebView() != null) {
+                                  String safe = JSONObject.quote(jsonArrayStr);
+                                  String js = "if (window." + callbackName + ") window." + callbackName + "(" + safe + ");";
+                                  MainActivity.this.bridge.getWebView().evaluateJavascript(js, null);
+                              }
+                          });
                       });
                   }
               }
@@ -123,6 +1052,12 @@ jobs:
                       this.bridge.getWebView().addJavascriptInterface(new CarRoxNativeBridge(), "CarRoxNative");
                   }
                   hideSystemBars();
+              }
+
+              @Override
+              public void onDestroy() {
+                  CarRoxLanServer.stop();
+                  super.onDestroy();
               }
 
               @Override
@@ -159,7 +1094,8 @@ jobs:
                   }
               }
           }
-          EOF
+          JAVA_EOF
+            sed -i "s/__PKG__/$PKG/" "$MAIN_JAVA"
           fi
 
       - name: Sync Capacitor Android project

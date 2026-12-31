@@ -23,8 +23,8 @@ import {
   MISSION_ORDER,
 } from './game/missions';
 import {
-  generateRoomCode,
   LanMultiplayerClient,
+  OPEN_ROOM_CODE,
 } from './game/multiplayer';
 import {
   GRAPHICS_PRESETS,
@@ -162,7 +162,7 @@ export function App() {
   const [lanPendingMode, setLanPendingMode] = useState<LanJoinMode | null>(null);
   const [lanError, setLanError] = useState<string | undefined>(undefined);
   const [lanRole, setLanRole] = useState<'host' | 'guest' | null>(null);
-  const [lanRoom, setLanRoom] = useState(() => generateRoomCode());
+  const [lanRoom, setLanRoom] = useState(OPEN_ROOM_CODE);
   const [lanName, setLanName] = useState(() => loadDefaultDriverName());
   const [lanHostUrl, setLanHostUrl] = useState(() => loadSavedHostUrl());
   const [lanPlayers, setLanPlayers] = useState<LanPlayerSummary[]>([]);
@@ -329,15 +329,16 @@ export function App() {
     }
   };
 
-  const handleHostLan = (roomCode: string) => {
+  const handleHostLan = (roomCode: string, isOpen: boolean) => {
     const eng = engineRef.current;
     const pose = eng?.getLocalLanPose() ?? { x: 154, y: 0.7, z: 72, yaw: 0 };
-    const code = roomCode.trim().toUpperCase() || generateRoomCode();
+    const code = isOpen ? OPEN_ROOM_CODE : roomCode.trim().toUpperCase() || OPEN_ROOM_CODE;
     setLanRoom(code);
     lanRef.current?.connect({
       mode: 'host',
       hostUrl: lanHostUrl.trim() || undefined,
       room: code,
+      open: isOpen,
       name: lanName.trim().slice(0, 18) || 'Driver',
       vehicleId,
       paintHex,
@@ -348,16 +349,17 @@ export function App() {
     });
   };
 
-  const handleJoinLan = (roomCode: string) => {
+  const handleJoinLan = (roomCode: string, isOpen: boolean, overrideHostUrl?: string) => {
     const eng = engineRef.current;
     const pose = eng?.getLocalLanPose() ?? { x: 154, y: 0.7, z: 72, yaw: 0 };
-    const code = roomCode.trim().toUpperCase();
+    const code = isOpen ? OPEN_ROOM_CODE : roomCode.trim().toUpperCase();
     if (!code) return;
     setLanRoom(code);
     lanRef.current?.connect({
       mode: 'join',
-      hostUrl: lanHostUrl.trim() || undefined,
+      hostUrl: (overrideHostUrl ?? lanHostUrl).trim() || undefined,
       room: code,
+      open: isOpen,
       name: lanName.trim().slice(0, 18) || 'Driver',
       vehicleId,
       paintHex,
@@ -717,7 +719,7 @@ export function App() {
                 >
                   {activeMissionDef.shortLabel}
                 </button>
-                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.12</span>
+                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.13</span>
               </div>
             </div>
           </div>

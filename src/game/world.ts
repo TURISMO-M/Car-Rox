@@ -545,11 +545,11 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       roughnessMap: textures.asphaltRoughness,
       bumpMap: textures.asphaltBump,
       bumpScale: 0.015,
-      roughness: 0.48,
-      metalness: 0.24,
-      clearcoat: 0.62,
-      clearcoatRoughness: 0.16,
-      envMapIntensity: 0.9,
+      roughness: 0.72,
+      metalness: 0.06,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 0.22,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
@@ -566,11 +566,11 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     new THREE.MeshPhysicalMaterial({
       map: plazaColorTex,
       roughnessMap: plazaRoughTex,
-      roughness: 0.46,
-      metalness: 0.26,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.15,
-      envMapIntensity: 0.95,
+      roughness: 0.7,
+      metalness: 0.07,
+      clearcoat: 0.13,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: 0.24,
       polygonOffset: true,
       polygonOffsetFactor: -1,
     }),
@@ -1451,27 +1451,27 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       asphaltPadMat.clearcoatRoughness = 1.0;
       asphaltPadMat.envMapIntensity = 0.0;
     } else if (quality === 'medium') {
-      asphaltRoadMat.metalness = 0.14;
-      asphaltRoadMat.roughness = 0.62;
-      asphaltRoadMat.clearcoat = 0.34;
-      asphaltRoadMat.clearcoatRoughness = 0.24;
-      asphaltRoadMat.envMapIntensity = 0.52;
-      asphaltPadMat.metalness = 0.16;
-      asphaltPadMat.roughness = 0.6;
-      asphaltPadMat.clearcoat = 0.36;
-      asphaltPadMat.clearcoatRoughness = 0.22;
-      asphaltPadMat.envMapIntensity = 0.56;
+      asphaltRoadMat.metalness = 0.03;
+      asphaltRoadMat.roughness = 0.85;
+      asphaltRoadMat.clearcoat = 0.06;
+      asphaltRoadMat.clearcoatRoughness = 0.42;
+      asphaltRoadMat.envMapIntensity = 0.12;
+      asphaltPadMat.metalness = 0.04;
+      asphaltPadMat.roughness = 0.84;
+      asphaltPadMat.clearcoat = 0.07;
+      asphaltPadMat.clearcoatRoughness = 0.4;
+      asphaltPadMat.envMapIntensity = 0.14;
     } else {
-      asphaltRoadMat.metalness = 0.24;
-      asphaltRoadMat.roughness = 0.48;
-      asphaltRoadMat.clearcoat = 0.62;
-      asphaltRoadMat.clearcoatRoughness = 0.16;
-      asphaltRoadMat.envMapIntensity = 0.9;
-      asphaltPadMat.metalness = 0.26;
-      asphaltPadMat.roughness = 0.46;
-      asphaltPadMat.clearcoat = 0.65;
-      asphaltPadMat.clearcoatRoughness = 0.15;
-      asphaltPadMat.envMapIntensity = 0.95;
+      asphaltRoadMat.metalness = 0.07;
+      asphaltRoadMat.roughness = 0.68;
+      asphaltRoadMat.clearcoat = 0.12;
+      asphaltRoadMat.clearcoatRoughness = 0.32;
+      asphaltRoadMat.envMapIntensity = 0.22;
+      asphaltPadMat.metalness = 0.08;
+      asphaltPadMat.roughness = 0.66;
+      asphaltPadMat.clearcoat = 0.14;
+      asphaltPadMat.clearcoatRoughness = 0.3;
+      asphaltPadMat.envMapIntensity = 0.24;
     }
     asphaltRoadMat.needsUpdate = true;
     asphaltPadMat.needsUpdate = true;

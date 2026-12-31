@@ -505,9 +505,9 @@ export class CarRoxEngine {
             ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.5))
             : mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.55));
           float sunDot = max(0.0, dot(vDir, sunDir));
-          col += sunColor * (pow(sunDot, 16.0) * 0.24 + pow(sunDot, 220.0) * 1.15);
+          col += sunColor * (pow(sunDot, 18.0) * 0.14 + pow(sunDot, 240.0) * 0.65);
           float cloudBand = smoothstep(0.02, 0.25, h) * (1.0 - smoothstep(0.32, 0.75, h));
-          col += vec3(0.055) * cloudBand * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
+          col += vec3(0.025) * cloudBand * (0.5 + 0.5 * sin(vDir.x * 7.0 + vDir.z * 5.0));
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -583,7 +583,7 @@ export class CarRoxEngine {
     // 3. Reflections on wet asphalt & environment intensity (0 = completely matte on Low)
     this.world?.setReflectionQuality(next.reflections);
     if (this.scene) {
-      const envInt = next.reflections === 'off' ? 0.0 : next.reflections === 'medium' ? 0.48 : 0.85;
+      const envInt = next.reflections === 'off' ? 0.0 : next.reflections === 'medium' ? 0.28 : 0.45;
       (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envInt;
     }
 
