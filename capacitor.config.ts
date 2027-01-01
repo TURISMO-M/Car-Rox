@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.turismo.carrox',
+  appId: 'com.retarox.carrox',
   appName: 'Car-Rox',
   webDir: 'dist',
   server: {

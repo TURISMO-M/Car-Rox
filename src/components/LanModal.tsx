@@ -105,7 +105,7 @@ export function LanModal({
 
     // 2. Scan nearby Wi-Fi / Hotspot hosts on Android
     const scanPromise = isNativeAndroidLanHostAvailable()
-      ? scanNativeLanHosts(2600).then((items) => {
+      ? scanNativeLanHosts(4500).then((items) => {
           for (const item of items) {
             merged.set(`${item.ip}:${item.room}`, item);
           }
@@ -305,7 +305,14 @@ export function LanModal({
                     : 'border border-red-400/30 bg-red-500/15 text-red-200'
                 }`}
               >
-                {pingResult.message}
+                <div>{pingResult.message}</div>
+                {(pingResult.localIp || pingResult.firstError) && (
+                  <div className="mt-0.5 font-mono text-[9px] opacity-80">
+                    {pingResult.localIp ? `via ${pingResult.localIp}` : ''}
+                    {pingResult.localIp && pingResult.firstError ? ' · ' : ''}
+                    {pingResult.firstError ? pingResult.firstError : ''}
+                  </div>
+                )}
               </div>
             )}
           </div>

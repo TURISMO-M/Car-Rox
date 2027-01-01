@@ -31,6 +31,8 @@ export interface LanPingTestResult {
   avgMs: number;
   networkType?: string;
   remoteNetType?: string;
+  localIp?: string;
+  firstError?: string;
   message: string;
 }
 
@@ -134,7 +136,7 @@ export function getNativeAndroidLanInfo(): {
   }
 }
 
-export function scanNativeLanHosts(timeoutMs = 3000): Promise<DiscoveredLanRoom[]> {
+export function scanNativeLanHosts(timeoutMs = 4800): Promise<DiscoveredLanRoom[]> {
   const bridge = getNativeBridge();
   if (!bridge?.scanLanHosts) {
     return Promise.resolve([]);

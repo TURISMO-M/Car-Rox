@@ -351,23 +351,58 @@ export function attachLanServer(httpServer, options = {}) {
       udpGameSocket.on('error', () => {});
       udpGameSocket.on('message', (raw, rinfo) => {
         if (!raw || raw.length > 4096) return;
+        const rawText = raw.toString().trim();
+        if (rawText === 'CARROX_DISCOVER') {
+          const summaries = getRoomSummaries();
+          const ips = getLocalLanAddresses();
+          const primaryIp = ips[0] || '';
+          for (const summary of summaries) {
+            const buf = Buffer.from(
+              JSON.stringify({
+                app: 'car-rox',
+                ip: primaryIp,
+                port: UDP_GAME_PORT,
+                proto: 'udp',
+                netType: 'PC',
+                room: summary.room,
+                hostName: summary.hostName,
+                count: summary.count,
+                open: summary.open,
+              }),
+            );
+            try {
+              udpGameSocket.send(buf, 0, buf.length, rinfo.port, rinfo.address);
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
         let msg;
         try {
-          msg = JSON.parse(raw.toString());
+          msg = JSON.parse(rawText);
         } catch {
           return;
         }
         if (!msg || typeof msg.type !== 'string') return;
 
         if (msg.type === 'ping') {
-          const reply = Buffer.from(
-            JSON.stringify({
-              type: 'pong',
-              seq: Number.isFinite(Number(msg.seq)) ? Number(msg.seq) : 0,
-              netType: 'PC',
-              proto: 'udp',
-            }),
-          );
+          const summaries = getRoomSummaries();
+          const first = summaries[0] || null;
+          const replyObj = {
+            type: 'pong',
+            seq: Number.isFinite(Number(msg.seq)) ? Number(msg.seq) : 0,
+            netType: 'PC',
+            proto: 'udp',
+            rooms: summaries.length,
+          };
+          if (first) {
+            replyObj.room = first.room;
+            replyObj.hostName = first.hostName;
+            replyObj.count = first.count;
+            replyObj.open = first.open;
+          }
+          const reply = Buffer.from(JSON.stringify(replyObj));
           try {
             udpGameSocket.send(reply, 0, reply.length, rinfo.port, rinfo.address);
           } catch {

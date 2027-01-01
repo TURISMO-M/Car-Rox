@@ -719,7 +719,7 @@ export function App() {
                 >
                   {activeMissionDef.shortLabel}
                 </button>
-                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.15</span>
+                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.16</span>
               </div>
             </div>
           </div>
