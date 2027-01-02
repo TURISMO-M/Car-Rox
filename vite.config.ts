@@ -1,7 +1,21 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { attachLanServer, getLocalLanAddresses } from './lan-server.js';
+
+function excludeChatMediaPlugin() {
+  return {
+    name: 'car-rox-exclude-chat-media',
+    closeBundle() {
+      const target = path.resolve(process.cwd(), 'dist/assets/aistudio');
+      if (fs.existsSync(target)) {
+        fs.rmSync(target, { recursive: true, force: true });
+      }
+    },
+  };
+}
 
 function carRoxLanDevPlugin() {
   return {
@@ -27,7 +41,7 @@ function carRoxLanDevPlugin() {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), carRoxLanDevPlugin()],
+  plugins: [react(), tailwindcss(), carRoxLanDevPlugin(), excludeChatMediaPlugin()],
   base: './',
   server: {
     host: '0.0.0.0',

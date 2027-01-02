@@ -51,7 +51,10 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web application
-        run: npm run build
+        run: |
+          npm run build
+          rm -rf dist/assets/aistudio
+          du -sh dist
 
       - name: Add Android platform if missing
         run: |
@@ -1699,10 +1702,15 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ls -lh "$APK"
+          unzip -tq "$APK"
 
       - name: Upload Car-Rox Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: car-rox-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
+          if-no-files-found: error
           retention-days: 30
