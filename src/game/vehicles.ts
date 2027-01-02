@@ -35,8 +35,9 @@ export const VEHICLE_SPECS: Record<VehicleId, VehicleSpec> = {
     maxSteerAngle: 0.54,
     dragCoeff: 0.41,
     gripMultiplier: 1.12,
-    defaultColor: '#e13b2f',
+    defaultColor: '#e87917',
     swatches: [
+      { name: 'Street Orange', hex: '#e87917', accent: '#1f2937' },
       { name: 'Signal Red', hex: '#e13b2f', accent: '#1f2937' },
       { name: 'Amber Gold', hex: '#e59a1a', accent: '#1e293b' },
       { name: 'Cobalt', hex: '#2e6fe0', accent: '#0f172a' },

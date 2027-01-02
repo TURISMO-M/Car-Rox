@@ -22,6 +22,8 @@ import {
   type LightingPreset,
   type MissionId,
   type MissionState,
+  type NavPrompt,
+  type PrndMode,
   type RemotePlayerState,
   type SurfaceType,
   type TelemetrySnapshot,
@@ -182,6 +184,7 @@ export class CarRoxEngine {
   private paintHex = VEHICLE_SPECS.coupe.defaultColor;
   private cameraMode: CameraMode = 'chase';
   private transmission: TransmissionMode = 'auto';
+  private prndMode: PrndMode = 'D';
   private tractionControl = true;
   private headlightsOn = false;
   private speedUnit: 'kmh' | 'mph' = 'kmh';
@@ -196,6 +199,15 @@ export class CarRoxEngine {
   private missionState: MissionState = createMissionState('freeroam');
   private currentTarget: { x: number; z: number } | null = null;
   private guideArrow!: THREE.Group;
+  private coins = 0;
+  private coinToastId = 0;
+  private parkingAligned = false;
+  private parkingDistM: number | null = null;
+  private parkingHoldTimer = 0;
+  private parkingSweepTimer = 0;
+  private parkingSweepActive = false;
+  private navPrompt: NavPrompt | null = null;
+  private impactCooldown = 0;
 
   private keys = new Set<string>();
   private touchInputs: DriveInputs = {
@@ -607,6 +619,44 @@ export class CarRoxEngine {
       const cfg = LIGHTING_CONFIGS[this.lighting];
       this.renderer.toneMappingExposure = cfg.exposure * Math.max(0.75, Math.min(1.3, next.brightness));
     }
+
+    // 7. Scale horizon mountains & clouds cleanly by graphics tier
+    this.applyAtmosphereQuality();
+  }
+
+  private applyAtmosphereQuality() {
+    if (!this.world) return;
+    const tier =
+      this.graphics.preset === 'custom'
+        ? this.graphics.renderDistance === 'far'
+          ? 'high'
+          : this.graphics.renderDistance === 'medium'
+            ? 'medium'
+            : 'low'
+        : this.graphics.preset;
+
+    const farMt = this.world.mountainRing.getObjectByName('mountains-far');
+    const nearMt = this.world.mountainRing.getObjectByName('mountains-near');
+    if (tier === 'high') {
+      if (farMt) farMt.visible = true;
+      if (nearMt) nearMt.visible = true;
+      this.world.mountainRing.scale.y = 1.0;
+    } else if (tier === 'medium') {
+      if (farMt) farMt.visible = false;
+      if (nearMt) nearMt.visible = true;
+      this.world.mountainRing.scale.y = 0.65;
+    } else {
+      if (farMt) farMt.visible = false;
+      if (nearMt) nearMt.visible = true;
+      this.world.mountainRing.scale.y = 0.32;
+    }
+
+    const skyMat = this.world.skyDome.material as THREE.ShaderMaterial;
+    if (skyMat.uniforms?.cloudStrength) {
+      const lightingBase = this.lighting === 'dusk' ? 0.62 : 1.0;
+      const tierCloud = tier === 'high' ? 1.0 : tier === 'medium' ? 0.55 : 0.22;
+      skyMat.uniforms.cloudStrength.value = lightingBase * tierCloud;
+    }
   }
 
   private createNameSprite(name: string): { sprite: THREE.Sprite; tex: THREE.CanvasTexture } {
@@ -808,7 +858,9 @@ export class CarRoxEngine {
   public getCheckpoints(missionId?: MissionId) {
     if (!this.world) return [];
     const id = missionId ?? this.missionState.id;
-    return id === 'ridge_sprint' ? this.world.sprintCheckpoints : this.world.circuitCheckpoints;
+    if (id === 'ridge_sprint') return this.world.sprintCheckpoints;
+    if (id === 'driving_test') return this.world.drivingTestCheckpoints;
+    return this.world.circuitCheckpoints;
   }
 
   public startGame(missionId?: MissionId) {
@@ -827,14 +879,25 @@ export class CarRoxEngine {
     const spec = VEHICLE_SPECS[this.vehicleId];
     resetCarToSpawn(this.state, spec);
     this.world.resetDynamicProps();
+    this.world.resetCoins();
+    this.world.resetTraffic();
     this.state.checkpointIndex = 0;
     this.state.lapCount = 0;
     this.state.lapTimeMs = 0;
-    this.state.lapStarted = id === 'grand_lap' || id === 'ridge_sprint';
+    this.state.lapStarted = id === 'grand_lap' || id === 'ridge_sprint' || id === 'driving_test';
+    this.prndMode = 'D';
+    this.parkingAligned = false;
+    this.parkingDistM = id === 'parking' ? Math.hypot(this.world.parkingBay.x - this.state.x, this.world.parkingBay.z - this.state.z) : null;
+    this.parkingHoldTimer = 0;
+    this.parkingSweepTimer = 0;
+    this.parkingSweepActive = false;
+    this.navPrompt = null;
     this.camPosInitialized = false;
     this.running = true;
     this.audio.unlock();
-    if (this.cameraMode === 'orbit') {
+    if (id === 'driving_test') {
+      this.cameraMode = 'cockpit';
+    } else if (this.cameraMode === 'orbit' || (id === 'parking' && this.cameraMode === 'cockpit')) {
       this.cameraMode = 'chase';
     }
     this.currentTarget = this.computeTargetPos();
@@ -907,16 +970,14 @@ export class CarRoxEngine {
     if (preset === 'day') {
       skyMat.uniforms.cloudColor.value.set('#f8fbff');
       skyMat.uniforms.cloudShadow.value.set('#8fa8c7');
-      skyMat.uniforms.cloudStrength.value = 1.0;
     } else if (preset === 'golden') {
       skyMat.uniforms.cloudColor.value.set('#ffd6a6');
       skyMat.uniforms.cloudShadow.value.set('#6d5b7d');
-      skyMat.uniforms.cloudStrength.value = 1.0;
     } else {
       skyMat.uniforms.cloudColor.value.set('#4c5e82');
       skyMat.uniforms.cloudShadow.value.set('#1a243d');
-      skyMat.uniforms.cloudStrength.value = 0.62;
     }
+    this.applyAtmosphereQuality();
 
     const mtTint = preset === 'day' ? 0xffffff : preset === 'golden' ? 0xffcfa8 : 0x3b4d70;
     this.world.mountainRing.traverse((obj) => {
@@ -945,6 +1006,14 @@ export class CarRoxEngine {
     shiftGearManual(this.state, VEHICLE_SPECS[this.vehicleId], dir, {
       onShift: () => this.audio.playShift(),
     });
+  }
+
+  public setPrndMode(mode: PrndMode) {
+    this.audio.unlock();
+    if (this.prndMode === mode) return;
+    this.prndMode = mode;
+    this.audio.playShift();
+    this.emitTelemetry();
   }
 
   public setTouchInputs(partial: Partial<DriveInputs>) {
@@ -1200,6 +1269,24 @@ export class CarRoxEngine {
     this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
     this.camera.updateProjectionMatrix();
 
+    // Brief elevated completion camera sweep around parked car inside green bay
+    if (this.parkingSweepActive && this.missionState.id === 'parking' && this.missionState.status === 'completed') {
+      this.parkingSweepTimer += dt;
+      const sweepAngle = Math.min(Math.PI * 0.85, this.parkingSweepTimer * 0.72);
+      const dist = 10.5;
+      _vec3A.set(
+        s.x + Math.sin(sweepAngle - 0.35) * dist,
+        s.y + 6.8,
+        s.z + Math.cos(sweepAngle - 0.35) * dist,
+      );
+      _vec3B.set(s.x, s.y + 0.6, s.z);
+      this.camCurrentPos.lerp(_vec3A, 1 - Math.exp(-3.8 * dt));
+      this.camCurrentLook.lerp(_vec3B, 1 - Math.exp(-6.5 * dt));
+      this.camera.position.copy(this.camCurrentPos);
+      this.camera.lookAt(this.camCurrentLook);
+      return;
+    }
+
     if (!this.running || this.cameraMode === 'orbit') {
       if (!this.running && !this.isDraggingOrbit) {
         this.orbitYaw += dt * 0.2;
@@ -1295,16 +1382,129 @@ export class CarRoxEngine {
     if (!this.world) return null;
     const id = this.missionState.id;
     const s = this.state;
+    if (id === 'parking') {
+      return { x: this.world.parkingBay.x, z: this.world.parkingBay.z };
+    }
     if (id === 'crate_smash') {
       return this.world.getNearestMissionCrate(s.x, s.z);
     }
     if (id === 'sky_jumps') {
       return this.world.getNearestRamp(s.x, s.z);
     }
-    const cps = id === 'ridge_sprint' ? this.world.sprintCheckpoints : this.world.circuitCheckpoints;
+    const cps =
+      id === 'ridge_sprint'
+        ? this.world.sprintCheckpoints
+        : id === 'driving_test'
+          ? this.world.drivingTestCheckpoints
+          : this.world.circuitCheckpoints;
     if (cps.length === 0) return null;
     const cp = cps[Math.min(cps.length - 1, Math.max(0, s.checkpointIndex))];
     return { x: cp.x, z: cp.z };
+  }
+
+  private resolveCarCircleCollision(
+    otherX: number,
+    otherZ: number,
+    otherYaw: number,
+    otherVx: number,
+    otherVz: number,
+    isStatic: boolean,
+  ): number {
+    const s = this.state;
+    const pSin = Math.sin(s.yaw);
+    const pCos = Math.cos(s.yaw);
+    const oSin = Math.sin(otherYaw);
+    const oCos = Math.cos(otherYaw);
+    const circleR = 1.02;
+    const minDist = circleR * 2;
+    const offsets = [-1.18, 1.18];
+    let maxImpact = 0;
+
+    for (const po of offsets) {
+      const px = s.x + -pSin * po;
+      const pz = s.z + -pCos * po;
+      for (const oo of offsets) {
+        const ox = otherX + -oSin * oo;
+        const oz = otherZ + -oCos * oo;
+        const dx = px - ox;
+        const dz = pz - oz;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.0001 && dist < minDist) {
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const pen = minDist - dist;
+          s.x += nx * pen * (isStatic ? 1.0 : 0.72);
+          s.z += nz * pen * (isStatic ? 1.0 : 0.72);
+
+          const rvx = s.vx - otherVx;
+          const rvz = s.vz - otherVz;
+          const vn = rvx * nx + rvz * nz;
+          if (vn < 0) {
+            const impact = -vn;
+            const bounce = Math.min(8.5, impact * 1.28);
+            s.vx += nx * bounce;
+            s.vz += nz * bounce;
+            // Subtle glancing yaw kick on off-center bump
+            s.yawRate += (po > 0 ? -1 : 1) * Math.min(0.8, impact * 0.08) * Math.sign(pCos * nx - pSin * nz || 1);
+            if (impact > maxImpact) maxImpact = impact;
+          }
+        }
+      }
+    }
+    return maxImpact;
+  }
+
+  private resolveVehicleBumpCollisions() {
+    let strongest = 0;
+    let hitTraffic = false;
+
+    // 1. Remote multiplayer cars — physical bump, no ghost phasing!
+    this.remoteCars.forEach((entry) => {
+      if (!entry.rig.root.visible) return;
+      const rSpeed = entry.target.speedKmh / 3.6;
+      const ovx = -Math.sin(entry.curYaw) * rSpeed;
+      const ovz = -Math.cos(entry.curYaw) * rSpeed;
+      const imp = this.resolveCarCircleCollision(
+        entry.curX,
+        entry.curZ,
+        entry.curYaw,
+        ovx,
+        ovz,
+        false,
+      );
+      if (imp > strongest) strongest = imp;
+    });
+
+    // 2. City traffic & parked sedans framing the parking bay
+    for (const tc of this.world.trafficCars) {
+      if (Math.hypot(tc.x - this.state.x, tc.z - this.state.z) > 7.5) continue;
+      const imp = this.resolveCarCircleCollision(
+        tc.x,
+        tc.z,
+        tc.yaw,
+        tc.vx,
+        tc.vz,
+        tc.isParked,
+      );
+      if (imp > 0.35) {
+        if (imp > strongest) strongest = imp;
+        if (imp > 1.8) hitTraffic = true;
+      }
+    }
+
+    if (strongest > 0.8 && this.impactCooldown <= 0) {
+      this.audio.playImpact(Math.min(12, strongest * 1.4));
+      this.impactCooldown = 0.25;
+    }
+
+    if (
+      hitTraffic &&
+      this.running &&
+      this.missionState.status === 'active' &&
+      (this.missionState.id === 'parking' || this.missionState.id === 'driving_test')
+    ) {
+      this.failMission('Hit traffic! Try again.');
+    }
   }
 
   private completeMission() {
@@ -1313,15 +1513,26 @@ export class CarRoxEngine {
     const best = saveMissionBestTime(this.missionState.id, this.missionState.elapsedMs);
     this.missionState.bestMs = best;
     this.missionState.message = `Completed ${MISSION_DEFS[this.missionState.id].name}!`;
+    if (this.missionState.id === 'parking') {
+      this.parkingSweepActive = true;
+      this.parkingSweepTimer = 0;
+      this.coins += 50;
+      this.coinToastId++;
+    } else if (this.missionState.id === 'driving_test') {
+      this.coins += 80;
+      this.coinToastId++;
+    }
     this.audio.playMissionComplete();
     this.emitTelemetry();
   }
 
-  private failMission() {
+  private failMission(reason = 'Time expired! Try again.') {
     if (this.missionState.status !== 'active') return;
     this.missionState.status = 'failed';
-    this.missionState.timeLeftMs = 0;
-    this.missionState.message = 'Time expired! Try again.';
+    if (reason.startsWith('Time')) {
+      this.missionState.timeLeftMs = 0;
+    }
+    this.missionState.message = reason;
     this.audio.playMissionFail();
     this.emitTelemetry();
   }
@@ -1329,8 +1540,29 @@ export class CarRoxEngine {
   private emitTelemetry() {
     const s = this.state;
     const spec = VEHICLE_SPECS[this.vehicleId];
-    const gearLabel = s.gear === -1 ? 'R' : s.gear === 0 ? 'N' : String(s.gear);
+    const gearLabel =
+      this.transmission === 'auto'
+        ? this.prndMode === 'P'
+          ? 'P'
+          : this.prndMode === 'N'
+            ? 'N'
+            : this.prndMode === 'R'
+              ? 'R'
+              : `D${Math.max(1, s.gear)}`
+        : s.gear === -1
+          ? 'R'
+          : s.gear === 0
+            ? 'N'
+            : String(s.gear);
     const activeCps = this.getCheckpoints(this.missionState.id);
+    const missionProgressPct =
+      this.missionState.id === 'parking'
+        ? this.parkingDistM !== null
+          ? Math.max(0, Math.min(100, Math.round((1 - this.parkingDistM / 106) * 100)))
+          : 0
+        : this.missionState.target > 0
+          ? Math.max(0, Math.min(100, Math.round((this.missionState.progress / this.missionState.target) * 100)))
+          : 0;
 
     this.callbacks.onTelemetry({
       speedKmh: s.speedKmh,
@@ -1339,6 +1571,7 @@ export class CarRoxEngine {
       maxRpm: spec.maxRpm,
       gear: s.gear,
       gearLabel,
+      prndMode: this.prndMode,
       throttle: s.throttleSmooth,
       brake: s.brakeSmooth,
       steerAngle: s.steerAngle,
@@ -1372,6 +1605,13 @@ export class CarRoxEngine {
       speedUnit: this.speedUnit,
       mission: { ...this.missionState },
       targetPos: this.currentTarget,
+      coins: this.coins,
+      coinToastId: this.coinToastId,
+      missionProgressPct,
+      parkingDistM: this.parkingDistM,
+      parkingAligned: this.parkingAligned,
+      parkingCompletedSweep: this.parkingSweepActive,
+      navPrompt: this.navPrompt,
     });
   }
 
@@ -1415,6 +1655,12 @@ export class CarRoxEngine {
     this.physicsAccum = Math.min(0.1, this.physicsAccum + frameDt);
     this.dustCooldown = Math.max(0, this.dustCooldown - frameDt);
     this.skidCooldown = Math.max(0, this.skidCooldown - frameDt);
+    this.impactCooldown = Math.max(0, this.impactCooldown - frameDt);
+
+    // Move AI city traffic smoothly along arterial corridor
+    this.world.updateCityTraffic(frameDt);
+
+    const activePrnd = this.transmission === 'auto' ? this.prndMode : undefined;
 
     while (this.physicsAccum >= fixedDt) {
       stepCarPhysics(
@@ -1431,7 +1677,9 @@ export class CarRoxEngine {
           onCheckpoint: (finished) => {
             this.audio.playCheckpoint();
             if (
-              (this.missionState.id === 'grand_lap' || this.missionState.id === 'ridge_sprint') &&
+              (this.missionState.id === 'grand_lap' ||
+                this.missionState.id === 'ridge_sprint' ||
+                this.missionState.id === 'driving_test') &&
               this.missionState.status === 'active'
             ) {
               if (finished) {
@@ -1484,8 +1732,20 @@ export class CarRoxEngine {
           },
         },
         this.missionState.id,
+        activePrnd,
       );
       this.physicsAccum -= fixedDt;
+    }
+
+    // Physical bump collisions against remote multiplayer cars & AI traffic cars
+    if (this.running) {
+      this.resolveVehicleBumpCollisions();
+      const gained = this.world.collectCoins(this.state.x, this.state.z);
+      if (gained > 0) {
+        this.coins += gained;
+        this.coinToastId++;
+        this.audio.playCheckpoint();
+      }
     }
 
     if (this.running && this.missionState.status === 'active') {
@@ -1493,13 +1753,66 @@ export class CarRoxEngine {
       if (this.missionState.timeLeftMs !== null) {
         this.missionState.timeLeftMs -= frameDt * 1000;
         if (this.missionState.timeLeftMs <= 0) {
-          this.failMission();
+          this.failMission('Time expired! Try again.');
         }
       }
     }
 
+    // Parking bay distance, green highlight alignment & clean stop completion
+    if (this.missionState.id === 'parking') {
+      const bay = this.world.parkingBay;
+      const dx = this.state.x - bay.x;
+      const dz = this.state.z - bay.z;
+      this.parkingDistM = Math.max(0, Math.round(Math.hypot(dx, dz)));
+      let yawErr = Math.abs(this.state.yaw - bay.yaw);
+      while (yawErr > Math.PI) yawErr = Math.abs(yawErr - Math.PI * 2);
+      const alignedYaw = Math.min(yawErr, Math.abs(yawErr - Math.PI)) < 0.38;
+      this.parkingAligned =
+        Math.abs(dx) < bay.width * 0.56 &&
+        Math.abs(dz) < bay.length * 0.52 &&
+        alignedYaw;
+
+      if (this.running && this.missionState.status === 'active') {
+        if (this.parkingAligned && this.state.speedKmh < 2.2) {
+          this.parkingHoldTimer += frameDt;
+          if (this.parkingHoldTimer >= 0.45) {
+            this.missionState.progress = 1;
+            this.completeMission();
+          }
+        } else {
+          this.parkingHoldTimer = 0;
+        }
+        // Overshoot fail if player blasts way past the bay
+        if (this.state.z < bay.z - 28) {
+          this.failMission('Overshot the parking bay!');
+        }
+      }
+      this.navPrompt = null;
+    } else if (this.missionState.id === 'driving_test') {
+      this.parkingDistM = null;
+      this.parkingAligned = false;
+      const cps = this.world.drivingTestCheckpoints;
+      const cp = cps[Math.min(cps.length - 1, Math.max(0, this.state.checkpointIndex))];
+      if (cp) {
+        this.navPrompt = {
+          dir: cp.dir,
+          distM: Math.max(0, Math.round(Math.hypot(cp.x - this.state.x, cp.z - this.state.z))),
+          text: cp.text,
+        };
+      }
+    } else {
+      this.parkingDistM = null;
+      this.parkingAligned = false;
+      this.navPrompt = null;
+    }
+
     this.currentTarget = this.computeTargetPos();
-    this.world.updateMissionVisuals(this.missionState.id, this.state.checkpointIndex, this.elapsed);
+    this.world.updateMissionVisuals(
+      this.missionState.id,
+      this.state.checkpointIndex,
+      this.elapsed,
+      this.parkingAligned,
+    );
 
     if (this.guideArrow) {
       const showArrow =

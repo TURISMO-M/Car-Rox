@@ -91,13 +91,13 @@ jobs:
             done
           fi
 
-      - name: Install native fullscreen, exit bridge, and pure UDP LAN engine (v0.16)
+      - name: Install native fullscreen, exit bridge, and pure UDP LAN engine (v0.17)
         run: |
           GRADLE_FILE="android/app/build.gradle"
           if [ -f "$GRADLE_FILE" ]; then
             sed -i 's/com\.turismo\.carrox/com.retarox.carrox/g' "$GRADLE_FILE"
-            sed -i 's/versionCode [0-9]*/versionCode 16/' "$GRADLE_FILE"
-            sed -i 's/versionName "[^"]*"/versionName "0.16"/' "$GRADLE_FILE"
+            sed -i 's/versionCode [0-9]*/versionCode 17/' "$GRADLE_FILE"
+            sed -i 's/versionName "[^"]*"/versionName "0.17"/' "$GRADLE_FILE"
           fi
 
           MAIN_JAVA=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)

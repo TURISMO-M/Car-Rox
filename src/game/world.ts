@@ -49,6 +49,44 @@ export interface RoadSample {
   nz: number;
 }
 
+export interface TrafficCarRuntime {
+  id: string;
+  mesh: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vz: number;
+  speed: number;
+  isParked: boolean;
+  laneX: number;
+  minZ: number;
+  maxZ: number;
+  dir: 1 | -1;
+}
+
+export interface WorldCoin {
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  collected: boolean;
+}
+
+export interface ParkingBayDef {
+  x: number;
+  z: number;
+  width: number;
+  length: number;
+  yaw: number;
+}
+
+export interface DrivingTestWaypoint extends CheckpointDef {
+  dir: 'left' | 'right' | 'straight';
+  text: string;
+}
+
 export interface BuiltWorld {
   group: THREE.Group;
   ramps: RampDef[];
@@ -56,6 +94,9 @@ export interface BuiltWorld {
   colliders: StaticCollider[];
   circuitCheckpoints: CheckpointDef[];
   sprintCheckpoints: CheckpointDef[];
+  drivingTestCheckpoints: DrivingTestWaypoint[];
+  parkingBay: ParkingBayDef;
+  trafficCars: TrafficCarRuntime[];
   roadPolyline: { x: number; z: number }[];
   miniMapPads: MiniMapRoadRect[];
   dynamicItems: WorldDynamicItem[];
@@ -67,7 +108,12 @@ export interface BuiltWorld {
     missionId: MissionId,
     activeCpIndex: number,
     elapsed: number,
+    parkingAligned?: boolean,
   ) => void;
+  updateCityTraffic: (dt: number) => void;
+  collectCoins: (carX: number, carZ: number, radius?: number) => number;
+  resetCoins: () => void;
+  resetTraffic: () => void;
   updateStreaming: (focusX: number, focusZ: number, renderRadius: number) => void;
   setReflectionQuality: (quality: ReflectionQuality) => void;
   resetDynamicProps: () => void;
@@ -1193,6 +1239,9 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
       if (Math.abs(z - 10) < 20 && x > -186 && x < 166) continue;
       if (Math.hypot(x - 186, z - 54) < 30) continue;
       if (Math.hypot(x - 196, z + 196) < 20) continue;
+      // Keep Dr. Driving urban arterial corridor & storefronts clear of random trees
+      if (x > 116 && x < 194 && z > -86 && z < 56) continue;
+      if (x > 90 && x < 138 && z > -24 && z < 44) continue;
 
       const ty = sampleBaseTerrain(x, z).height;
       if (ty < -0.15) continue;
@@ -1554,10 +1603,542 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     };
   });
 
-  const updateMissionVisuals = (missionId: MissionId, activeCpIndex: number, elapsed: number) => {
+  // -------------------------------------------------------------------------
+  // Dr. Driving 1 Urban / Highway Arterial Corridor, Storefronts, Parking Bay,
+  // Gold Coins & AI Traffic Cars (along main straight x = 154)
+  // -------------------------------------------------------------------------
+  const parkingBay: ParkingBayDef = {
+    x: 163.2,
+    z: -34,
+    width: 3.6,
+    length: 6.8,
+    yaw: 0,
+  };
+
+  const drivingTestCheckpoints: DrivingTestWaypoint[] = [
+    { x: 154, z: 32, y: 0.04, radius: 14, yaw: 0, dir: 'straight', text: 'Go straight.' },
+    { x: 154, z: 10, y: 0.04, radius: 13, yaw: Math.PI * 0.5, dir: 'left', text: 'Turn left.' },
+    { x: 112, z: 10, y: 0.05, radius: 13, yaw: Math.PI * 0.5, dir: 'straight', text: 'Go straight.' },
+    { x: 76, z: 10, y: 0.05, radius: 13, yaw: 0, dir: 'right', text: 'Turn right.' },
+    { x: 76, z: -26, y: 0.04, radius: 13, yaw: -Math.PI * 0.5, dir: 'left', text: 'Turn left.' },
+    { x: 32, z: -26, y: 0.04, radius: 15, yaw: -Math.PI * 0.5, dir: 'straight', text: 'Finish ahead.' },
+  ];
+
+  // Low-poly sedan helper (realistic neutral city colors, clean silhouettes)
+  const buildTrafficSedan = (hex: number) => {
+    const car = new THREE.Group();
+    const paint = track(new THREE.MeshStandardMaterial({ color: hex, roughness: 0.42, metalness: 0.28 }));
+    const cabinGlass = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.16, metalness: 0.6 }));
+    const tireMat = track(new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 }));
+    const headMat = track(new THREE.MeshStandardMaterial({ color: 0xfef9c3, emissive: 0xfde047, emissiveIntensity: 0.35 }));
+    const tailMat = track(new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0xef4444, emissiveIntensity: 0.55 }));
+
+    const chassis = new THREE.Mesh(track(new THREE.BoxGeometry(1.9, 0.58, 4.3)), paint);
+    chassis.position.y = 0.62;
+    chassis.castShadow = true;
+    chassis.receiveShadow = true;
+    car.add(chassis);
+
+    const cabin = new THREE.Mesh(track(new THREE.BoxGeometry(1.62, 0.54, 2.2)), paint);
+    cabin.position.set(0, 1.14, -0.1);
+    cabin.castShadow = true;
+    car.add(cabin);
+
+    const glass = new THREE.Mesh(track(new THREE.BoxGeometry(1.66, 0.38, 1.98)), cabinGlass);
+    glass.position.set(0, 1.12, -0.1);
+    car.add(glass);
+
+    const wGeom = track(new THREE.CylinderGeometry(0.32, 0.32, 0.24, 12));
+    wGeom.rotateZ(Math.PI / 2);
+    for (const [wx, wz] of [
+      [-0.92, -1.3],
+      [0.92, -1.3],
+      [-0.92, 1.3],
+      [0.92, 1.3],
+    ]) {
+      const w = new THREE.Mesh(wGeom, tireMat);
+      w.position.set(wx, 0.32, wz);
+      car.add(w);
+    }
+
+    const hlG = track(new THREE.BoxGeometry(0.42, 0.16, 0.08));
+    const tlG = track(new THREE.BoxGeometry(0.46, 0.16, 0.08));
+    for (const sx of [-0.62, 0.62]) {
+      const hl = new THREE.Mesh(hlG, headMat);
+      hl.position.set(sx, 0.66, -2.16);
+      car.add(hl);
+      const tl = new THREE.Mesh(tlG, tailMat);
+      tl.position.set(sx, 0.66, 2.16);
+      car.add(tl);
+    }
+    return car;
+  };
+
+  // Highway acoustic barrier wall with yellow/black striped vertical pillars
+  const buildCityCorridor = () => {
+    const cityGroup = new THREE.Group();
+    const wallPanelMat = track(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.72, metalness: 0.08 }));
+    const wallRibMat = track(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.78 }));
+    const curbMat = track(new THREE.MeshStandardMaterial({ color: 0xd6d3cd, roughness: 0.86 }));
+    const blackMat = track(new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 }));
+    const yellowStripeMat = track(new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.55 }));
+
+    const addBarrierRun = (x: number, zStart: number, zEnd: number) => {
+      const len = Math.abs(zEnd - zStart);
+      const zMid = (zStart + zEnd) * 0.5;
+      // Curb / sidewalk apron
+      const curb = new THREE.Mesh(track(new THREE.BoxGeometry(1.8, 0.24, len)), curbMat);
+      curb.position.set(x + (x > 154 ? -0.9 : 0.9), 0.12, zMid);
+      curb.receiveShadow = true;
+      cityGroup.add(curb);
+
+      // Acoustic corrugated wall panel
+      const panel = new THREE.Mesh(track(new THREE.BoxGeometry(0.45, 4.2, len)), wallPanelMat);
+      panel.position.set(x, 2.1, zMid);
+      panel.castShadow = true;
+      panel.receiveShadow = true;
+      cityGroup.add(panel);
+
+      // Horizontal acoustic ribs
+      for (const ry of [1.1, 2.1, 3.1, 3.9]) {
+        const rib = new THREE.Mesh(track(new THREE.BoxGeometry(0.56, 0.14, len)), wallRibMat);
+        rib.position.set(x, ry, zMid);
+        cityGroup.add(rib);
+      }
+
+      // Yellow/black striped vertical H-pillars every 8m
+      const postGeom = track(new THREE.BoxGeometry(0.68, 4.45, 0.42));
+      const stripeGeom = track(new THREE.BoxGeometry(0.72, 0.55, 0.45));
+      for (let z = Math.min(zStart, zEnd); z <= Math.max(zStart, zEnd) + 0.01; z += 8) {
+        const post = new THREE.Mesh(postGeom, blackMat);
+        post.position.set(x, 2.22, z);
+        cityGroup.add(post);
+        for (const sy of [0.85, 1.95, 3.05]) {
+          const st = new THREE.Mesh(stripeGeom, yellowStripeMat);
+          st.position.set(x, sy, z);
+          cityGroup.add(st);
+        }
+      }
+
+      colliders.push({
+        type: 'box',
+        x,
+        z: zMid,
+        halfX: 0.45,
+        halfZ: len * 0.5,
+        radius: len * 0.5,
+        minY: -1,
+        maxY: 5,
+        yaw: 0,
+        restitution: 0.25,
+      });
+    };
+
+    // East full barrier along parking & highway corridor
+    addBarrierRun(168.4, -64, 42);
+    // West barrier split cleanly around the z=10 connector road
+    addBarrierRun(139.6, 26, 42);
+    addBarrierRun(139.6, -64, -6);
+
+    // Highway overhead tunnel / gantry arches
+    for (const gz of [29, -12]) {
+      const arch = new THREE.Group();
+      const beam = new THREE.Mesh(track(new THREE.BoxGeometry(30.4, 1.4, 4.4)), wallPanelMat);
+      beam.position.set(154, 8.6, gz);
+      beam.castShadow = true;
+      arch.add(beam);
+      const fascia = new THREE.Mesh(track(new THREE.BoxGeometry(30.6, 0.45, 4.6)), blackMat);
+      fascia.position.set(154, 7.85, gz);
+      arch.add(fascia);
+      for (const sx of [139.6, 168.4]) {
+        const leg = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 8.2, 4.0)), wallRibMat);
+        leg.position.set(sx, 4.1, gz);
+        arch.add(leg);
+      }
+      // Subtle lane sign strip on arch face
+      const sign = new THREE.Mesh(
+        track(new THREE.BoxGeometry(7.2, 1.15, 0.16)),
+        track(new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.45 })),
+      );
+      sign.position.set(154, 8.75, gz + 2.28);
+      arch.add(sign);
+      cityGroup.add(arch);
+    }
+
+    // Crisp crosswalk stripes across the arterial corridor
+    const cwGeom = track(new THREE.PlaneGeometry(1.1, 3.8));
+    cwGeom.rotateX(-Math.PI / 2);
+    for (const cz of [44, -18]) {
+      for (let cx = 144; cx <= 164; cx += 2.2) {
+        const stripe = new THREE.Mesh(cwGeom, lineWhiteMat);
+        stripe.position.set(cx, 0.085, cz);
+        cityGroup.add(stripe);
+      }
+    }
+
+    // Dashed multi-lane highway markings inside the corridor
+    const dashGeom = track(new THREE.PlaneGeometry(0.24, 3.8));
+    dashGeom.rotateX(-Math.PI / 2);
+    for (let z = -60; z <= 58; z += 8.5) {
+      for (const lx of [149.2, 158.8]) {
+        const d = new THREE.Mesh(dashGeom, lineWhiteMat);
+        d.position.set(lx, 0.082, z);
+        cityGroup.add(d);
+      }
+    }
+
+    // Storefront city buildings (classic neutral cream/slate/sand/terracotta, zero yellow overload)
+    const facadePalette = [0xe8e2d5, 0xcbd5e1, 0xd8c3ab, 0xdde3ea, 0xc9b5a6];
+    const awningPalette = [0x9f3f3a, 0x2c5282, 0x2f684e, 0x475569];
+    const winMat = track(new THREE.MeshStandardMaterial({ color: 0x243447, roughness: 0.2, metalness: 0.45 }));
+
+    const addStorefront = (
+      bx: number,
+      bz: number,
+      w: number,
+      d: number,
+      h: number,
+      facingSign: number,
+      idx: number,
+    ) => {
+      const b = new THREE.Group();
+      const baseY = Math.max(0, sampleBaseTerrain(bx, bz).height * 0.1);
+      b.position.set(bx, baseY, bz);
+
+      const wallMat = track(new THREE.MeshStandardMaterial({ color: facadePalette[idx % facadePalette.length], roughness: 0.78 }));
+      const body = new THREE.Mesh(track(new THREE.BoxGeometry(w, h, d)), wallMat);
+      body.position.y = h * 0.5;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      b.add(body);
+
+      const cornice = new THREE.Mesh(track(new THREE.BoxGeometry(w + 0.5, 0.5, d + 0.5)), concreteMat);
+      cornice.position.y = h + 0.2;
+      b.add(cornice);
+
+      // Ground-floor awning facing the street
+      const awning = new THREE.Mesh(
+        track(new THREE.BoxGeometry(1.4, 0.35, d - 1.2)),
+        track(new THREE.MeshStandardMaterial({ color: awningPalette[idx % awningPalette.length], roughness: 0.65 })),
+      );
+      awning.position.set(facingSign * (w * 0.5 + 0.65), 3.1, 0);
+      b.add(awning);
+
+      // Recessed dark window bands on upper floors
+      const winBandG = track(new THREE.BoxGeometry(0.14, 1.35, d - 2.2));
+      for (let fy = 5.4; fy < h - 1.2; fy += 3.0) {
+        const wb = new THREE.Mesh(winBandG, winMat);
+        wb.position.set(facingSign * (w * 0.5 + 0.05), fy, 0);
+        b.add(wb);
+      }
+
+      // Ground shopfront glass
+      const shopG = new THREE.Mesh(track(new THREE.BoxGeometry(0.14, 2.2, d - 2.6)), winMat);
+      shopG.position.set(facingSign * (w * 0.5 + 0.05), 1.4, 0);
+      b.add(shopG);
+
+      cityGroup.add(b);
+      colliders.push({
+        type: 'box',
+        x: bx,
+        z: bz,
+        halfX: w * 0.5,
+        halfZ: d * 0.5,
+        radius: Math.max(w, d) * 0.5,
+        minY: -1,
+        maxY: baseY + h + 1,
+        yaw: 0,
+        restitution: 0.25,
+      });
+    };
+
+    // East city block
+    const eastSpecs: [number, number, number][] = [
+      [180, 12, 13],
+      [180, -8, 16],
+      [180, -28, 11],
+      [180, -48, 15],
+      [180, -68, 12],
+    ];
+    eastSpecs.forEach(([bx, bz, h], i) => addStorefront(bx, bz, 11, 15, h, -1, i));
+
+    // West city block (north of connector)
+    const westSpecs: [number, number, number][] = [
+      [128, -16, 12],
+      [128, -36, 15],
+      [128, -56, 11],
+      [128, -74, 14],
+    ];
+    westSpecs.forEach(([bx, bz, h], i) => addStorefront(bx, bz, 11, 14, h, 1, i + 2));
+
+    // Connector storefronts for Driving Test turns
+    addStorefront(114, -10, 12, 12, 11, 1, 1);
+    addStorefront(96, -10, 12, 12, 13, 1, 3);
+    addStorefront(114, 30, 12, 12, 10, -1, 4);
+
+    registerStreamable(cityGroup, 154, -16, 95);
+  };
+  buildCityCorridor();
+
+  // Parking bay outline (turns bright green when aligned/entering) + bouncing yellow 3D arrow
+  const parkingGroup = new THREE.Group();
+  parkingGroup.position.set(parkingBay.x, 0.1, parkingBay.z);
+  const bayMatYellow = track(
+    new THREE.MeshBasicMaterial({ color: 0xfacc15, side: THREE.DoubleSide }),
+  );
+  const bayMatGreen = track(
+    new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide }),
+  );
+  const bayFillMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x22c55e,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  const bayOutlineMeshes: THREE.Mesh[] = [];
+  const lineT = 0.28;
+  const hw = parkingBay.width * 0.5;
+  const hl = parkingBay.length * 0.5;
+  const addBayEdge = (x: number, z: number, w: number, l: number) => {
+    const g = track(new THREE.PlaneGeometry(w, l));
+    g.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(g, bayMatYellow);
+    m.position.set(x, 0, z);
+    bayOutlineMeshes.push(m);
+    parkingGroup.add(m);
+  };
+  addBayEdge(-hw, 0, lineT, parkingBay.length);
+  addBayEdge(hw, 0, lineT, parkingBay.length);
+  addBayEdge(0, -hl, parkingBay.width + lineT, lineT);
+  addBayEdge(0, hl, parkingBay.width + lineT, lineT);
+
+  const bayFill = new THREE.Mesh(
+    track(new THREE.PlaneGeometry(parkingBay.width - lineT, parkingBay.length - lineT)).rotateX(-Math.PI / 2),
+    bayFillMat,
+  );
+  bayFill.position.y = -0.01;
+  bayFill.visible = false;
+  parkingGroup.add(bayFill);
+
+  // 3D yellow downward arrow marker above the target bay
+  const bayArrow = new THREE.Group();
+  const arrowMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xeab308,
+      emissiveIntensity: 0.65,
+      roughness: 0.3,
+    }),
+  );
+  const shaft = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 1.5, 0.65)), arrowMat);
+  shaft.position.y = 1.25;
+  const tip = new THREE.Mesh(track(new THREE.ConeGeometry(0.85, 1.3, 4)), arrowMat);
+  tip.rotation.x = Math.PI;
+  tip.rotation.y = Math.PI / 4;
+  tip.position.y = 0.05;
+  bayArrow.add(shaft, tip);
+  bayArrow.position.set(0, 4.1, 0);
+  parkingGroup.add(bayArrow);
+  parkingGroup.visible = false;
+  group.add(parkingGroup);
+
+  // Floating gold coins (+10 pickups) down the parking & city-test approach
+  const coinGeom = track(new THREE.CylinderGeometry(0.62, 0.62, 0.16, 16));
+  coinGeom.rotateZ(Math.PI / 2);
+  const coinMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.45,
+      metalness: 0.72,
+      roughness: 0.22,
+    }),
+  );
+  const coinCoords: [number, number][] = [
+    [154, 48],
+    [154, 34],
+    [154, 18],
+    [154, 2],
+    [154, -14],
+    [156, -24],
+    // Driving test connector coins
+    [130, 10],
+    [102, 10],
+    [76, -8],
+    [54, -26],
+  ];
+  const worldCoins: WorldCoin[] = coinCoords.map(([cx, cz]) => {
+    const m = new THREE.Mesh(coinGeom, coinMat);
+    const cy = sampleBaseTerrain(cx, cz).height + 1.05;
+    m.position.set(cx, cy, cz);
+    m.visible = false;
+    group.add(m);
+    return { mesh: m, x: cx, y: cy, z: cz, collected: false };
+  });
+
+  // AI Traffic Cars (3 parked framing the bay + 4 cruising on corridor lanes)
+  const trafficCars: TrafficCarRuntime[] = [];
+  const initTrafficConfigs: {
+    id: string;
+    x: number;
+    z: number;
+    yaw: number;
+    speed: number;
+    isParked: boolean;
+    color: number;
+    minZ: number;
+    maxZ: number;
+    dir: 1 | -1;
+  }[] = [
+    // Parked sedans framing the Dr. Driving parallel parking bay cleanly
+    { id: 'parked-front-1', x: 163.2, z: -42.5, yaw: 0, speed: 0, isParked: true, color: 0xcbd5e1, minZ: -60, maxZ: 60, dir: -1 },
+    { id: 'parked-front-2', x: 163.2, z: -50.2, yaw: 0, speed: 0, isParked: true, color: 0xe5e7eb, minZ: -60, maxZ: 60, dir: -1 },
+    { id: 'parked-rear-1', x: 163.2, z: -24.8, yaw: 0, speed: 0, isParked: true, color: 0xd6c7b2, minZ: -60, maxZ: 60, dir: -1 },
+    // Moving corridor traffic (well clear of spawn at x=154, z=72)
+    { id: 'traffic-1', x: 147.0, z: -12, yaw: Math.PI, speed: 9.5, isParked: false, color: 0xf1f5f9, minZ: -68, maxZ: 56, dir: 1 },
+    { id: 'traffic-2', x: 147.0, z: 32, yaw: Math.PI, speed: 10.2, isParked: false, color: 0x3b82f6, minZ: -68, maxZ: 56, dir: 1 },
+    { id: 'traffic-3', x: 158.6, z: -4, yaw: 0, speed: 8.2, isParked: false, color: 0x64748b, minZ: -66, maxZ: 54, dir: -1 },
+    { id: 'traffic-4', x: 158.6, z: -48, yaw: 0, speed: 8.8, isParked: false, color: 0xd97706, minZ: -66, maxZ: 54, dir: -1 },
+  ];
+
+  const resetTraffic = () => {
+    for (let i = 0; i < initTrafficConfigs.length; i++) {
+      const cfg = initTrafficConfigs[i];
+      const tc = trafficCars[i];
+      if (!tc) continue;
+      tc.x = cfg.x;
+      tc.z = cfg.z;
+      tc.yaw = cfg.yaw;
+      tc.vx = 0;
+      tc.vz = cfg.isParked ? 0 : cfg.dir * cfg.speed;
+      tc.mesh.position.set(tc.x, tc.y, tc.z);
+      tc.mesh.rotation.set(0, tc.yaw, 0);
+    }
+  };
+
+  for (const cfg of initTrafficConfigs) {
+    const mesh = buildTrafficSedan(cfg.color);
+    const ty = sampleBaseTerrain(cfg.x, cfg.z).height;
+    mesh.position.set(cfg.x, ty, cfg.z);
+    mesh.rotation.set(0, cfg.yaw, 0);
+    group.add(mesh);
+    trafficCars.push({
+      id: cfg.id,
+      mesh,
+      x: cfg.x,
+      y: ty,
+      z: cfg.z,
+      yaw: cfg.yaw,
+      vx: 0,
+      vz: cfg.isParked ? 0 : cfg.dir * cfg.speed,
+      speed: cfg.speed,
+      isParked: cfg.isParked,
+      laneX: cfg.x,
+      minZ: cfg.minZ,
+      maxZ: cfg.maxZ,
+      dir: cfg.dir,
+    });
+  }
+
+  const updateCityTraffic = (dt: number) => {
+    for (const tc of trafficCars) {
+      if (tc.isParked) continue;
+      tc.z += tc.dir * tc.speed * dt;
+      tc.vz = tc.dir * tc.speed;
+      if (tc.dir === 1 && tc.z > tc.maxZ) tc.z = tc.minZ;
+      if (tc.dir === -1 && tc.z < tc.minZ) tc.z = tc.maxZ;
+      const ty = sampleBaseTerrain(tc.x, tc.z).height;
+      tc.y = ty;
+      tc.mesh.position.set(tc.x, ty, tc.z);
+    }
+  };
+
+  const resetCoins = () => {
+    for (const c of worldCoins) {
+      c.collected = false;
+      c.mesh.visible = true;
+    }
+  };
+
+  const collectCoins = (carX: number, carZ: number, radius = 2.6): number => {
+    let gained = 0;
+    for (const c of worldCoins) {
+      if (c.collected || !c.mesh.visible) continue;
+      if (Math.hypot(carX - c.x, carZ - c.z) < radius) {
+        c.collected = true;
+        c.mesh.visible = false;
+        gained += 10;
+      }
+    }
+    return gained;
+  };
+
+  // Driving test checkpoint rings (using existing cpActiveMat / cpIdleMat)
+  const testCpMeshes: THREE.Group[] = [];
+  for (let i = 0; i < drivingTestCheckpoints.length; i++) {
+    const cp = drivingTestCheckpoints[i];
+    const cg = new THREE.Group();
+    const ring = new THREE.Mesh(
+      track(new THREE.TorusGeometry(cp.radius * 0.45, 0.34, 8, 22, Math.PI)),
+      cpIdleMat,
+    );
+    cg.add(ring);
+    cg.position.set(cp.x, cp.y, cp.z);
+    cg.rotation.y = cp.yaw;
+    cg.visible = false;
+    group.add(cg);
+    testCpMeshes.push(cg);
+  }
+
+  const updateMissionVisuals = (
+    missionId: MissionId,
+    activeCpIndex: number,
+    elapsed: number,
+    parkingAligned = false,
+  ) => {
     const showCircuit = missionId === 'freeroam' || missionId === 'grand_lap';
     const showSprint = missionId === 'ridge_sprint';
     const showCrateBeacons = missionId === 'crate_smash';
+    const showParking = missionId === 'parking';
+    const showTest = missionId === 'driving_test';
+
+    parkingGroup.visible = showParking;
+    if (showParking) {
+      const mat = parkingAligned ? bayMatGreen : bayMatYellow;
+      for (const m of bayOutlineMeshes) m.material = mat;
+      bayFill.visible = parkingAligned;
+      bayArrow.position.y = 4.1 + Math.sin(elapsed * 5.2) * 0.55;
+      bayArrow.rotation.y = elapsed * 1.4;
+    }
+
+    const showCoins = showParking || showTest || missionId === 'freeroam';
+    for (let i = 0; i < worldCoins.length; i++) {
+      const c = worldCoins[i];
+      if (c.collected) {
+        c.mesh.visible = false;
+        continue;
+      }
+      const inSet = showParking ? i < 6 : showTest ? i >= 2 : i < 6;
+      c.mesh.visible = showCoins && inSet;
+      if (c.mesh.visible) {
+        c.mesh.rotation.y = elapsed * 2.8 + i * 0.5;
+        c.mesh.position.y = c.y + Math.sin(elapsed * 3.4 + i) * 0.14;
+      }
+    }
+
+    for (let i = 0; i < testCpMeshes.length; i++) {
+      const cg = testCpMeshes[i];
+      cg.visible = showTest;
+      if (!showTest) continue;
+      const isAct = i === activeCpIndex;
+      cg.children.forEach((child) => {
+        (child as THREE.Mesh).material = isAct ? cpActiveMat : cpIdleMat;
+      });
+      cg.position.y = drivingTestCheckpoints[i].y + (isAct ? Math.sin(elapsed * 3.2) * 0.22 : 0);
+    }
 
     for (let i = 0; i < circuitCpMeshes.length; i++) {
       const cg = circuitCpMeshes[i];
@@ -1710,6 +2291,9 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     colliders,
     circuitCheckpoints,
     sprintCheckpoints,
+    drivingTestCheckpoints,
+    parkingBay,
+    trafficCars,
     roadPolyline,
     miniMapPads,
     dynamicItems,
@@ -1718,6 +2302,10 @@ export function buildCarRoxWorld(textures: ProceduralTextures): BuiltWorld {
     mountainRing,
     sampleGround,
     updateMissionVisuals,
+    updateCityTraffic,
+    collectCoins,
+    resetCoins,
+    resetTraffic,
     updateStreaming,
     setReflectionQuality,
     resetDynamicProps,

@@ -1,6 +1,7 @@
 import type {
   DriveInputs,
   MissionId,
+  PrndMode,
   SurfaceType,
   TransmissionMode,
   VehicleSpec,
@@ -195,6 +196,7 @@ export function stepCarPhysics(
   tractionControl: boolean,
   cb?: PhysicsCallbacks,
   activeMission: MissionId = 'freeroam',
+  prndMode?: PrndMode,
 ) {
   // Smooth driver pedal & steering response
   const throttleRate = inputs.throttle > state.throttleSmooth ? 9.5 : 11;
@@ -202,11 +204,11 @@ export function stepCarPhysics(
   state.throttleSmooth += (inputs.throttle - state.throttleSmooth) * Math.min(1, dt * throttleRate);
   state.brakeSmooth += (inputs.brake - state.brakeSmooth) * Math.min(1, dt * brakeRate);
 
-  // Speed-sensitive steering limit so highway driving stays controllable
+  // Speed-sensitive steering: sharp authority for low-speed city turns, calm & damped at highway speeds
   const speedMs = Math.hypot(state.vx, state.vz);
-  const speedSteerScale = 1 / (1 + speedMs * 0.032);
-  const targetSteer = -inputs.steer * spec.maxSteerAngle * (0.45 + 0.55 * speedSteerScale);
-  const steerSpeed = Math.abs(inputs.steer) > 0.02 ? 7.5 : 10.5;
+  const speedSteerScale = 1 / (1 + speedMs * 0.048);
+  const targetSteer = -inputs.steer * spec.maxSteerAngle * (0.28 + 0.72 * speedSteerScale);
+  const steerSpeed = Math.abs(inputs.steer) > 0.02 ? 8.5 : 13.0;
   state.steerAngle += (targetSteer - state.steerAngle) * Math.min(1, dt * steerSpeed);
 
   // Local frame basis (forward is -Z in Three.js)
@@ -225,18 +227,59 @@ export function stepCarPhysics(
   let effectiveThrottle = state.throttleSmooth;
   let effectiveBrake = state.brakeSmooth;
 
-  if (transmission === 'auto') {
+  let vLateralDamped = vLateral;
+
+  if (prndMode === 'P') {
+    state.gear = 0;
+    effectiveThrottle = 0;
+    effectiveBrake = 1;
+    // Gently hold car completely still in Park
+    if (Math.hypot(state.vx, state.vz) < 0.85) {
+      state.vx *= 0.72;
+      state.vz *= 0.72;
+      state.yawRate *= 0.5;
+    }
+  } else if (prndMode === 'N') {
+    state.gear = 0;
+    effectiveThrottle = state.throttleSmooth;
+    effectiveBrake = state.brakeSmooth;
+  } else if (prndMode === 'R') {
+    if (state.gear !== -1) {
+      state.gear = -1;
+      state.shiftCooldown = 0.16;
+      vLateralDamped *= 0.25;
+      state.yawRate *= 0.2;
+      cb?.onShift?.();
+    }
+    effectiveThrottle = state.throttleSmooth;
+    effectiveBrake = state.brakeSmooth;
+  } else if (prndMode === 'D') {
+    if (state.gear < 1) {
+      state.gear = 1;
+      state.shiftCooldown = 0.16;
+      vLateralDamped *= 0.25;
+      state.yawRate *= 0.2;
+      cb?.onShift?.();
+    }
+    effectiveThrottle = state.throttleSmooth;
+    effectiveBrake = state.brakeSmooth;
+  } else if (transmission === 'auto') {
     if (state.gear === -1) {
       effectiveThrottle = state.brakeSmooth;
       effectiveBrake = state.throttleSmooth;
       if (state.throttleSmooth > 0.1 && vForward > -0.8) {
         state.gear = 1;
         state.shiftCooldown = 0.16;
+        // Clear leftover sideways slide when shifting from reverse to forward
+        vLateralDamped *= 0.25;
+        state.yawRate *= 0.2;
         cb?.onShift?.();
       }
     } else if (state.brakeSmooth > 0.2 && vForward < 0.7 && state.throttleSmooth < 0.08) {
       state.gear = -1;
       state.shiftCooldown = 0.16;
+      vLateralDamped *= 0.25;
+      state.yawRate *= 0.2;
       cb?.onShift?.();
       effectiveThrottle = state.brakeSmooth;
       effectiveBrake = 0;
@@ -245,6 +288,11 @@ export function stepCarPhysics(
     // In manual reverse, throttle drives backward, brake stops
     effectiveThrottle = state.throttleSmooth;
     effectiveBrake = state.brakeSmooth;
+  }
+
+  if (vLateralDamped !== vLateral) {
+    state.vx = fwdX * vForward + rightX * vLateralDamped;
+    state.vz = fwdZ * vForward + rightZ * vLateralDamped;
   }
 
   // Wheel anchor positions in local coordinates: FL, FR, RL, RR
@@ -385,8 +433,10 @@ export function stepCarPhysics(
     state.rpm = spec.maxRpm - 180;
   }
 
-  // Automatic transmission shifting
-  if (transmission === 'auto' && state.gear >= 1 && state.shiftCooldown <= 0 && !state.airborne) {
+  // Automatic transmission shifting (only when in D or default auto mode)
+  const allowAutoShift =
+    (transmission === 'auto' || prndMode === 'D') && prndMode !== 'P' && prndMode !== 'N' && prndMode !== 'R';
+  if (allowAutoShift && state.gear >= 1 && state.shiftCooldown <= 0 && !state.airborne) {
     const upshiftRpm = spec.redlineRpm * (0.76 + effectiveThrottle * 0.2);
     const downshiftRpm = spec.redlineRpm * 0.36;
     if (state.rpm > upshiftRpm && state.gear < spec.gearRatios.length && vForward > 3) {
@@ -415,7 +465,7 @@ export function stepCarPhysics(
 
     // Engine wheel drive force
     let driveForce = 0;
-    if (state.gear !== 0) {
+    if (state.gear !== 0 && prndMode !== 'P' && prndMode !== 'N') {
       const torque = spec.enginePeakTorque * getTorqueCurve(state.rpm, spec) * effectiveThrottle;
       const totalRatio = currentRatio * spec.finalDrive;
       const rawWheelForce = (torque * totalRatio * 0.9) / spec.wheelRadius;
@@ -437,9 +487,9 @@ export function stepCarPhysics(
       }
     }
 
-    // Handbrake slows smoothly with controlled rear pivot (much less slip/spin)
-    if (inputs.handbrake && Math.abs(vForward) > 0.35) {
-      brakeForce += -Math.sign(vForward) * spec.handbrakeForce * 0.46;
+    // Handbrake or Park slows/holds smoothly with controlled rear pivot
+    if ((inputs.handbrake || prndMode === 'P') && Math.abs(vForward) > 0.35) {
+      brakeForce += -Math.sign(vForward) * spec.handbrakeForce * (prndMode === 'P' ? 0.95 : 0.46);
     }
 
     // Rolling resistance + engine braking + aero drag
@@ -460,43 +510,46 @@ export function stepCarPhysics(
       longForce = Math.max(-maxTotalGrip * 1.05, Math.min(maxTotalGrip * 1.05, requestedLong));
     }
 
-    // Slip angle & lateral cornering force — kept planted under braking and handbrake
+    // Explicit drift gating: normal city driving stays planted like GTA 3.
+    // Sideways slide only unlocks with Handbrake, low-grip off-road, or hard steering at high speed.
+    const onLowGripSurface = surfGrip < 0.85;
+    const highSpeedHardTurn =
+      speedMs > 16.5 && Math.abs(inputs.steer) > 0.78 && Math.abs(vLateralDamped) > 2.6;
+    const isDrifting = inputs.handbrake || highSpeedHardTurn || (onLowGripSurface && speedMs > 10 && Math.abs(inputs.steer) > 0.65);
+
+    // Slip angle & lateral cornering force using exact Three.js right-handed basis:
+    // Forward = (-sinY, -cosY), Right = (cosY, -sinY), +yawRate turns LEFT (-Right).
+    // Front axle (+halfBase forward) moves at vLat - yawRate * halfBase.
+    // Rear axle  (-halfBase forward) moves at vLat + yawRate * halfBase.
     const rearGripScale = inputs.handbrake
-      ? 0.64
-      : effectiveBrake > 0.35
-        ? 0.94
-        : spec.drivetrain === 'RWD' && effectiveThrottle > 0.75
-          ? 0.88
-          : 1.0;
-    const vAbs = Math.max(2.2, Math.abs(vForward));
-    const frontSlip = Math.atan2(vLateral + state.yawRate * halfBase, vAbs) - state.steerAngle * Math.sign(vForward || 1);
-    const rearSlip = Math.atan2(vLateral - state.yawRate * halfBase, vAbs);
+      ? 0.48
+      : isDrifting
+        ? 0.78
+        : effectiveBrake > 0.35
+          ? 0.98
+          : 1.06; // Slight rear bias keeps normal cornering planted and stable
 
-    const frontCornerStiff = maxTotalGrip * 0.52 * 4.5;
-    const rearCornerStiff = maxTotalGrip * 0.48 * 4.7 * rearGripScale;
+    const frontGripScale = inputs.handbrake ? 1.05 : isDrifting ? 1.02 : 1.12;
+    const vAbs = Math.max(2.6, Math.abs(vForward));
+    const vLatFront = vLateralDamped - state.yawRate * halfBase;
+    const vLatRear = vLateralDamped + state.yawRate * halfBase;
+    const forwardSign = vForward >= -0.05 ? 1 : -1;
 
-    let frontLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(frontSlip) * 1.85)) * Math.sign(frontSlip) * (frontCornerStiff * 0.33);
-    let rearLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(rearSlip) * 1.85)) * Math.sign(rearSlip) * (rearCornerStiff * 0.33);
+    // Positive steerAngle means front wheels point LEFT (-Right)
+    const frontSlip = Math.atan2(vLatFront, vAbs) + state.steerAngle * forwardSign;
+    const rearSlip = Math.atan2(vLatRear, vAbs);
 
-    // Clamp low-speed lateral force smoothly to avoid jitter
-    const lowSpeedFade = Math.min(1, speedMs / 1.4);
+    const frontPeakLat = maxTotalGrip * 0.56 * frontGripScale;
+    const rearPeakLat = maxTotalGrip * 0.58 * rearGripScale;
+    const slipGain = isDrifting ? 2.4 : 4.2;
+
+    let frontLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(frontSlip) * slipGain)) * Math.sign(frontSlip) * frontPeakLat;
+    let rearLat = -Math.sin(Math.min(Math.PI * 0.48, Math.abs(rearSlip) * slipGain)) * Math.sign(rearSlip) * rearPeakLat;
+
+    // Smooth fade near standstill to prevent jitter
+    const lowSpeedFade = Math.min(1, speedMs / 1.2);
     frontLat *= lowSpeedFade;
     rearLat *= lowSpeedFade;
-
-    // Gentle low-speed steering torque so turning from standstill feels crisp
-    if (speedMs > 0.15 && speedMs < 6) {
-      const targetYaw = (vForward / spec.wheelBase) * Math.tan(state.steerAngle);
-      state.yawRate += (targetYaw - state.yawRate) * Math.min(1, dt * 8);
-    }
-
-    // Straight-line & turn stabilization during braking / handbrake so the rear stays predictable
-    if (effectiveBrake > 0.35 || inputs.handbrake) {
-      const stabilityDamp = inputs.handbrake ? 0.55 : 0.3;
-      state.yawRate *= Math.pow(stabilityDamp, dt);
-      if (effectiveBrake > 0.35 && Math.abs(state.steerAngle) < 0.08) {
-        latForce -= vLateral * spec.mass * 2.4;
-      }
-    }
 
     // Slope gravity projection along road normal
     const slopeFwdForce = spec.mass * GRAVITY * (centerSample.normalX * fwdX + centerSample.normalZ * fwdZ);
@@ -504,35 +557,58 @@ export function stepCarPhysics(
 
     longForce += rollingRes + aeroDrag + engineBrake + slopeFwdForce;
     latForce = frontLat + rearLat + slopeLatForce;
-    yawTorque = frontLat * halfBase - rearLat * halfBase;
+    // Correct torque sign around +Y: force at +halfBase forward in +Right creates -Y yaw torque
+    yawTorque = -frontLat * halfBase + rearLat * halfBase;
 
-    // Gentle sideways friction stop at very low speed
+    // Straight-line & turn stabilization during braking / handbrake
+    if (effectiveBrake > 0.35 && !inputs.handbrake) {
+      state.yawRate *= Math.pow(0.22, dt);
+    }
+
+    // Gentle stop at very low speed
     if (speedMs < 1.6 && effectiveThrottle < 0.05) {
-      latForce -= vLateral * spec.mass * 5.0;
+      latForce -= vLateralDamped * spec.mass * 6.0;
       if (effectiveBrake > 0.25 && speedMs < 0.55) {
         state.vx *= 0.72;
         state.vz *= 0.72;
       }
     }
 
-    // Compute normalized tire slip ratio (lowered brake/handbrake spike for calmer, realistic feel)
-    const latSlipMag = Math.abs(vLateral) / Math.max(5.0, speedMs);
-    const handbrakeSlip = inputs.handbrake && speedMs > 6 ? 0.68 : 0;
-    const accelSlip = effectiveThrottle > 0.85 && Math.abs(driveForce) > maxTotalGrip * 0.85 ? 0.58 : 0;
-    maxSlip = Math.min(1.05, Math.max(latSlipMag * 1.15, handbrakeSlip, accelSlip));
+    // Compute normalized tire slip ratio (strictly gated so normal low/med-speed turns leave ZERO skidmarks)
+    const latSlipMag = Math.abs(vLateralDamped) / Math.max(6.5, speedMs);
+    const handbrakeSlip = inputs.handbrake && speedMs > 4.5 ? 0.74 : 0;
+    const hardDriftSlip = highSpeedHardTurn ? Math.min(0.85, latSlipMag * 1.4) : 0;
+    const brakeLockSlip = effectiveBrake > 0.85 && speedMs > 12 ? 0.52 : 0;
+    const accelSlip =
+      !tractionControl && effectiveThrottle > 0.9 && Math.abs(driveForce) > maxTotalGrip * 0.98 && speedMs < 14
+        ? 0.58
+        : 0;
+    maxSlip = Math.min(
+      1.05,
+      Math.max(
+        isDrifting ? latSlipMag * 1.35 : latSlipMag > 0.38 && speedMs > 13 ? latSlipMag * 1.15 : 0,
+        handbrakeSlip,
+        hardDriftSlip,
+        brakeLockSlip,
+        accelSlip,
+      ),
+    );
 
-    // Emit realistic wet-road mist spray behind fast tires OR denser spray/dust on slip
+    // Emit wet-road mist spray at highway speed OR tire smoke/skids only during real slip/drift
     for (let i = 0; i < 4; i++) {
       state.wheels[i].slip = i >= 2 ? maxSlip : maxSlip * 0.45;
+      const slipMist =
+        (inputs.handbrake && i >= 2 && speedMs > 4.5) ||
+        (maxSlip > 0.5 && speedMs > 10.5);
       const wetRoadSpray =
         i >= 2 &&
         (state.wheels[i].surface === 'asphalt' || state.wheels[i].surface === 'ramp') &&
-        speedMs > 11.5;
-      const slipMist = maxSlip > 0.46 && speedMs > 6.5;
-      if (state.wheels[i].grounded && (wetRoadSpray || slipMist) && cb?.onTireDust) {
+        speedMs > 16.0 &&
+        slipMist;
+      if (state.wheels[i].grounded && (slipMist || wetRoadSpray) && cb?.onTireDust) {
         const sprayStrength = slipMist
           ? Math.max(0.45, maxSlip)
-          : Math.min(0.62, (speedMs - 11.0) / 28);
+          : Math.min(0.55, (speedMs - 16.0) / 28);
         cb.onTireDust(
           state.wheels[i].worldX,
           state.wheels[i].contactY + 0.08,
@@ -545,7 +621,7 @@ export function stepCarPhysics(
 
     state.surface = primarySurface;
 
-    // Weight transfer into body pitch (squat on launch / nose lift, dive on brake) and roll (subtle lean in turns)
+    // Weight transfer into body pitch and roll (subtle lean in turns)
     const aLong = longForce / spec.mass;
     const aLat = latForce / spec.mass;
     totalPitchTorque += aLong * spec.mass * spec.cgHeight * 0.28;
@@ -554,7 +630,7 @@ export function stepCarPhysics(
     // Minimal aerodynamic drag in the air
     const airDrag = -spec.dragCoeff * 0.35;
     longForce = vForward * Math.abs(vForward) * airDrag;
-    latForce = vLateral * Math.abs(vLateral) * airDrag;
+    latForce = vLateralDamped * Math.abs(vLateralDamped) * airDrag;
     yawTorque = -state.yawRate * 1400;
   }
 
@@ -566,13 +642,59 @@ export function stepCarPhysics(
 
   state.vx += (worldFx / spec.mass) * dt;
   state.vz += (worldFz / spec.mass) * dt;
+
+  // Yaw rotational inertia with strong damping so high-speed turns stay composed
+  const yawInertia = spec.mass * (spec.length * spec.length + spec.width * spec.width) * 0.16;
+  state.yawRate += (yawTorque / yawInertia) * dt;
+
+  if (groundedCount > 0) {
+    const newSpeedMs = Math.hypot(state.vx, state.vz);
+    const vFwdNew = state.vx * fwdX + state.vz * fwdZ;
+    let vLatNew = state.vx * rightX + state.vz * rightZ;
+    const releasingSteer = Math.abs(inputs.steer) < 0.06;
+    const onAsphaltLike = primarySurface === 'asphalt' || primarySurface === 'ramp' || primarySurface === 'wood';
+    const highSpeedHardTurn =
+      newSpeedMs > 16.5 && Math.abs(inputs.steer) > 0.78 && Math.abs(vLatNew) > 2.6;
+    const driftingNow =
+      inputs.handbrake || highSpeedHardTurn || (!onAsphaltLike && newSpeedMs > 10 && Math.abs(inputs.steer) > 0.65);
+
+    // Kinematic Ackermann tracking at low-to-medium speeds (exact GTA 3 tight cornering, zero slide!)
+    if (!driftingNow && onAsphaltLike && newSpeedMs > 0.2 && newSpeedMs < 11.5) {
+      const blend = 1 - Math.max(0, (newSpeedMs - 4.5) / 7.0); // 100% crisp below 16 km/h, smoothly hands off to dynamic tires by ~41 km/h
+      const maxYawLow = 2.65;
+      const targetYaw = Math.max(
+        -maxYawLow,
+        Math.min(maxYawLow, (vFwdNew / spec.wheelBase) * Math.tan(state.steerAngle)),
+      );
+      state.yawRate += (targetYaw - state.yawRate) * Math.min(1, dt * (9.5 * blend + 2.5));
+      // Kill unwanted sideways velocity proportionally so the car hugs its steering arc
+      const killRate = releasingSteer ? 15.0 : 10.5 * blend + 3.5;
+      vLatNew *= Math.exp(-killRate * dt);
+    } else if (!driftingNow) {
+      // Medium/high speed grip stabilization & quick straightening on steer release
+      const latDamp = releasingSteer ? (onAsphaltLike ? 9.5 : 4.0) : onAsphaltLike ? 4.2 : 1.5;
+      vLatNew *= Math.exp(-latDamp * dt);
+    }
+
+    // Extra yaw damping when straightening out or at high speeds so it never over-rotates
+    const yawDampPow = inputs.handbrake
+      ? 0.45
+      : releasingSteer
+        ? 0.015
+        : newSpeedMs > 18
+          ? 0.06
+          : 0.12;
+    state.yawRate *= Math.pow(yawDampPow, dt);
+
+    // Write stabilized velocity back to world frame
+    state.vx = fwdX * vFwdNew + rightX * vLatNew;
+    state.vz = fwdZ * vFwdNew + rightZ * vLatNew;
+  } else {
+    state.yawRate *= Math.pow(0.45, dt);
+  }
+
   state.x += state.vx * dt;
   state.z += state.vz * dt;
-
-  // Yaw rotational inertia
-  const yawInertia = spec.mass * (spec.length * spec.length + spec.width * spec.width) * 0.12;
-  state.yawRate += (yawTorque / yawInertia) * dt;
-  state.yawRate *= Math.pow(0.28, dt);
   state.yaw += state.yawRate * dt;
 
   // Pitch & roll spring-back toward ground slope (smooth realistic body motion)
@@ -731,7 +853,11 @@ export function stepCarPhysics(
     state.lapTimeMs += dt * 1000;
   }
   const activeCheckpoints =
-    activeMission === 'ridge_sprint' ? world.sprintCheckpoints : world.circuitCheckpoints;
+    activeMission === 'ridge_sprint'
+      ? world.sprintCheckpoints
+      : activeMission === 'driving_test'
+        ? world.drivingTestCheckpoints
+        : world.circuitCheckpoints;
   const cp = activeCheckpoints[state.checkpointIndex];
   if (cp && Math.hypot(state.x - cp.x, state.z - cp.z) < cp.radius) {
     if (activeMission === 'freeroam') {
@@ -754,7 +880,11 @@ export function stepCarPhysics(
         state.checkpointIndex++;
         cb?.onCheckpoint?.(false);
       }
-    } else if (activeMission === 'grand_lap' || activeMission === 'ridge_sprint') {
+    } else if (
+      activeMission === 'grand_lap' ||
+      activeMission === 'ridge_sprint' ||
+      activeMission === 'driving_test'
+    ) {
       if (state.checkpointIndex >= activeCheckpoints.length - 1) {
         state.checkpointIndex = activeCheckpoints.length - 1;
         cb?.onCheckpoint?.(true);

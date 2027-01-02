@@ -6,6 +6,8 @@ export type CameraMode = 'chase' | 'drift' | 'hood' | 'cockpit' | 'orbit';
 
 export type TransmissionMode = 'auto' | 'manual';
 
+export type PrndMode = 'P' | 'R' | 'N' | 'D';
+
 export type ControlScheme = 'buttons' | 'wheel';
 
 export type LightingPreset = 'day' | 'golden' | 'dusk';
@@ -91,7 +93,14 @@ export interface LanPlayerSummary {
 
 export type LanConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
-export type MissionId = 'freeroam' | 'grand_lap' | 'crate_smash' | 'sky_jumps' | 'ridge_sprint';
+export type MissionId =
+  | 'freeroam'
+  | 'parking'
+  | 'driving_test'
+  | 'grand_lap'
+  | 'crate_smash'
+  | 'sky_jumps'
+  | 'ridge_sprint';
 
 export type MissionStatus = 'idle' | 'active' | 'completed' | 'failed';
 
@@ -165,6 +174,12 @@ export interface DriveInputs {
   horn: boolean;
 }
 
+export interface NavPrompt {
+  dir: 'left' | 'right' | 'straight';
+  distM: number;
+  text: string;
+}
+
 export interface TelemetrySnapshot {
   speedKmh: number;
   rpm: number;
@@ -172,6 +187,7 @@ export interface TelemetrySnapshot {
   maxRpm: number;
   gear: number;
   gearLabel: string;
+  prndMode: PrndMode;
   throttle: number;
   brake: number;
   steerAngle: number;
@@ -200,6 +216,13 @@ export interface TelemetrySnapshot {
   speedUnit: 'kmh' | 'mph';
   mission: MissionState;
   targetPos: { x: number; z: number } | null;
+  coins: number;
+  coinToastId: number;
+  missionProgressPct: number;
+  parkingDistM: number | null;
+  parkingAligned: boolean;
+  parkingCompletedSweep: boolean;
+  navPrompt: NavPrompt | null;
 }
 
 export interface GroundSample {

@@ -23,12 +23,14 @@ import type {
   LanConnectionStatus,
   LightingPreset,
   MissionId,
+  PrndMode,
   TelemetrySnapshot,
   TransmissionMode,
   VehicleId,
 } from '../game/types';
 import { VEHICLE_ORDER, VEHICLE_SPECS } from '../game/vehicles';
 import type { MiniMapRoadRect } from '../game/world';
+import { CockpitDashboard } from './CockpitDashboard';
 import { MiniMap, type MiniMapRemotePoint } from './MiniMap';
 import { OptionsPanel } from './OptionsPanel';
 import { TouchControls } from './TouchControls';
@@ -73,6 +75,7 @@ interface DrivingHUDProps {
   onReset: () => void;
   onUpright: () => void;
   onShift: (dir: 1 | -1) => void;
+  onPrndChange: (mode: PrndMode) => void;
   onTouchInput: (partial: Partial<DriveInputs>) => void;
 }
 
@@ -125,6 +128,7 @@ export function DrivingHUD({
   onReset,
   onUpright,
   onShift,
+  onPrndChange,
   onTouchInput,
 }: DrivingHUDProps) {
   const [pauseView, setPauseView] = useState<'main' | 'garage' | 'options' | 'missions'>('main');
@@ -250,6 +254,63 @@ export function DrivingHUD({
         </button>
       </div>
 
+      {/* Top-center Dr. Driving Parking countdown (P 100m -> 10m) or Turn Prompt */}
+      {mission.id === 'parking' && mission.status === 'active' && telemetry.parkingDistM !== null && (
+        <div className="fixed left-1/2 top-3 -translate-x-1/2 flex flex-col items-center gap-0.5 pointer-events-none">
+          <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#0d131c]/82 px-3 py-1 shadow-lg tabular-nums">
+            <span className="font-mono text-xs font-semibold text-slate-300">
+              {formatTime(mission.timeLeftMs ?? mission.elapsedMs)}
+            </span>
+            <span className="h-3.5 w-px bg-white/15" />
+            <span className="font-display text-sm font-bold text-amber-400">
+              {telemetry.missionProgressPct}%
+            </span>
+          </div>
+          <div
+            className={`mt-0.5 flex flex-col items-center rounded-xl border px-4 py-1 shadow-xl ${
+              telemetry.parkingAligned
+                ? 'border-emerald-400 bg-emerald-500/30 text-emerald-200'
+                : 'border-white/20 bg-[#0d131c]/78 text-white'
+            }`}
+          >
+            <span className="font-display text-2xl font-extrabold leading-none">P</span>
+            <span className="font-mono text-xs font-bold leading-tight tabular-nums">
+              {telemetry.parkingAligned ? 'STOP!' : `${telemetry.parkingDistM}m`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {mission.id === 'driving_test' &&
+        mission.status === 'active' &&
+        telemetry.navPrompt &&
+        cameraMode !== 'cockpit' && (
+          <div className="fixed left-1/2 top-3 -translate-x-1/2 flex flex-col items-center gap-1 pointer-events-none">
+            <div className="flex items-center gap-2 rounded-xl border border-white/15 bg-[#0d131c]/84 px-3.5 py-1.5 text-white shadow-lg tabular-nums">
+              <span className="font-display text-sm font-bold text-amber-400">
+                {telemetry.navPrompt.text}
+              </span>
+              <span className="font-mono text-xs text-slate-300">
+                {telemetry.navPrompt.distM}m
+              </span>
+              <span className="h-3.5 w-px bg-white/15" />
+              <span className="font-display text-xs font-bold text-emerald-400">
+                {telemetry.missionProgressPct}%
+              </span>
+            </div>
+          </div>
+        )}
+
+      {/* Gold coin pickup badge */}
+      {telemetry.coinToastId > 0 && telemetry.coins > 0 && (
+        <div
+          key={telemetry.coinToastId}
+          className="fixed left-1/2 top-[110px] -translate-x-1/2 rounded-full border border-amber-300/60 bg-[#0d131c]/85 px-3 py-0.5 text-xs font-bold text-amber-300 shadow-lg pointer-events-none"
+        >
+          Coin · {telemetry.coins} G
+        </div>
+      )}
+
       {/* Recovery button only when tilted */}
       {telemetry.isFlipped && mission.status !== 'completed' && mission.status !== 'failed' && (
         <div className="pointer-events-auto fixed left-1/2 top-16 -translate-x-1/2">
@@ -274,9 +335,19 @@ export function DrivingHUD({
             )}
           </div>
           <h2 className="font-display text-xl font-bold text-white">
-            {mission.status === 'completed' ? 'Mission Complete!' : 'Time Expired'}
+            {mission.status === 'completed'
+              ? 'Mission Complete!'
+              : mission.message.includes('traffic')
+                ? 'Traffic Collision'
+                : mission.message.includes('Overshot')
+                  ? 'Overshot Bay'
+                  : 'Time Expired'}
           </h2>
-          <p className="mt-1 text-xs text-slate-300">{missionDef.name}</p>
+          <p className="mt-1 text-xs text-slate-300">
+            {mission.status === 'completed'
+              ? `${missionDef.name} · ${telemetry.coins} G`
+              : mission.message}
+          </p>
 
           <div className="mt-3 flex items-center justify-center gap-4 rounded-xl bg-white/5 py-2.5 text-xs tabular-nums">
             <div>
@@ -334,41 +405,70 @@ export function DrivingHUD({
         </div>
       )}
 
-      {/* Bottom-center: ultra-slim speed + gear + hairline RPM bar */}
-      <div className="fixed bottom-3 left-1/2 -translate-x-1/2 sm:bottom-4">
-        <div className="flex flex-col items-center gap-1 rounded-xl border border-white/14 bg-[#0d131c]/78 px-3.5 py-1.5 shadow-lg">
-          <div className="flex items-baseline gap-2.5">
-            <div className="flex items-baseline gap-1">
-              <span className="font-display text-2xl sm:text-3xl font-bold leading-none text-white tabular-nums">
-                {displaySpeed}
-              </span>
-              <span className="text-[10px] font-medium text-slate-400">
-                {telemetry.speedUnit === 'mph' ? 'mph' : 'km/h'}
+      {/* FPV Cockpit Dashboard overlay OR ultra-slim speed pill */}
+      {cameraMode === 'cockpit' ? (
+        <CockpitDashboard
+          speedKmh={telemetry.speedKmh}
+          speedUnit={telemetry.speedUnit}
+          rpm={telemetry.rpm}
+          redlineRpm={telemetry.redlineRpm}
+          maxRpm={telemetry.maxRpm}
+          prndMode={telemetry.prndMode}
+          gearLabel={telemetry.gearLabel}
+          steerAngle={telemetry.steerAngle}
+          handbrake={telemetry.handbrake}
+          absActive={telemetry.absActive}
+          tcActive={telemetry.tcActive}
+          headlightsOn={headlightsOn}
+          navPrompt={telemetry.navPrompt}
+        />
+      ) : (
+        <div className="fixed bottom-3 left-1/2 -translate-x-1/2 sm:bottom-4">
+          <div className="flex flex-col items-center gap-1 rounded-xl border border-white/14 bg-[#0d131c]/78 px-3.5 py-1.5 shadow-lg">
+            <div className="flex items-baseline gap-2.5">
+              <div className="flex items-baseline gap-1">
+                <span className="font-display text-2xl sm:text-3xl font-bold leading-none text-white tabular-nums">
+                  {displaySpeed}
+                </span>
+                <span className="text-[10px] font-medium text-slate-400">
+                  {telemetry.speedUnit === 'mph' ? 'mph' : 'km/h'}
+                </span>
+              </div>
+              <span className="h-4 w-px bg-white/15 self-center" />
+              <span className="font-display text-lg font-bold leading-none text-amber-400 tabular-nums">
+                {telemetry.gearLabel}
               </span>
             </div>
-            <span className="h-4 w-px bg-white/15 self-center" />
-            <span className="font-display text-lg font-bold leading-none text-amber-400 tabular-nums">
-              {telemetry.gearLabel}
-            </span>
-          </div>
-          <div className="relative h-1 w-28 sm:w-32 overflow-hidden rounded-full bg-white/12">
-            <div
-              className={`h-full transition-all duration-75 ${
-                rpmPct >= redlinePct ? 'bg-red-500' : 'bg-amber-400'
-              }`}
-              style={{ width: `${rpmPct}%` }}
-            />
+            <div className="relative h-1 w-28 sm:w-32 overflow-hidden rounded-full bg-white/12">
+              <div
+                className={`h-full transition-all duration-75 ${
+                  rpmPct >= redlinePct ? 'bg-red-500' : 'bg-amber-400'
+                }`}
+                style={{ width: `${rpmPct}%` }}
+              />
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Android touch controls pinned tight to bottom corners */}
+      {/* Touch controls: bottom-left pedals/cam, bottom-right steering wheel/PRND */}
       {showTouchControls && (
         <TouchControls
           scheme={controlScheme}
           transmission={transmission}
+          prndMode={telemetry.prndMode}
+          speedKmh={telemetry.speedKmh}
+          steerAngle={telemetry.steerAngle}
+          parkingBrakeCue={
+            mission.id === 'parking' &&
+            mission.status === 'active' &&
+            telemetry.parkingAligned &&
+            telemetry.speedKmh > 2.2
+          }
           onInput={onTouchInput}
           onShift={onShift}
+          onPrndChange={onPrndChange}
+          onCycleCamera={onCycleCamera}
         />
       )}
 

@@ -2,6 +2,8 @@ import type { MissionDef, MissionId, MissionState } from './types';
 
 export const MISSION_ORDER: MissionId[] = [
   'freeroam',
+  'parking',
+  'driving_test',
   'grand_lap',
   'crate_smash',
   'sky_jumps',
@@ -13,9 +15,25 @@ export const MISSION_DEFS: Record<MissionId, MissionDef> = {
     id: 'freeroam',
     name: 'Free Roam',
     shortLabel: 'Free',
-    description: 'Explore the full island, hills, dirt valley, and stunt plaza at your own pace.',
+    description: 'Explore the full island, city arterial, hills, dirt valley, and stunt plaza.',
     timeLimitSec: null,
     targetCount: 0,
+  },
+  parking: {
+    id: 'parking',
+    name: 'Parking',
+    shortLabel: 'Park',
+    description: 'Cruise down the highway corridor, collect coins, and stop cleanly inside the green bay without hitting traffic.',
+    timeLimitSec: 45,
+    targetCount: 1,
+  },
+  driving_test: {
+    id: 'driving_test',
+    name: 'Driving Test',
+    shortLabel: 'Test',
+    description: 'Follow the turn prompts cleanly through the city blocks and highway corridor without crashing.',
+    timeLimitSec: 65,
+    targetCount: 6,
   },
   grand_lap: {
     id: 'grand_lap',
@@ -91,8 +109,15 @@ export function createMissionState(id: MissionId): MissionState {
 }
 
 export function getNextMissionId(current: MissionId): MissionId {
-  const order: MissionId[] = ['grand_lap', 'crate_smash', 'sky_jumps', 'ridge_sprint'];
+  const order: MissionId[] = [
+    'parking',
+    'driving_test',
+    'grand_lap',
+    'crate_smash',
+    'sky_jumps',
+    'ridge_sprint',
+  ];
   const idx = order.indexOf(current);
-  if (idx === -1) return 'grand_lap';
+  if (idx === -1) return 'parking';
   return order[(idx + 1) % order.length];
 }

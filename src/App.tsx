@@ -51,7 +51,8 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   redlineRpm: 7200,
   maxRpm: 7800,
   gear: 1,
-  gearLabel: '1',
+  gearLabel: 'D1',
+  prndMode: 'D',
   throttle: 0,
   brake: 0,
   steerAngle: 0,
@@ -80,6 +81,13 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   speedUnit: 'kmh',
   mission: createMissionState('freeroam'),
   targetPos: null,
+  coins: 0,
+  coinToastId: 0,
+  missionProgressPct: 0,
+  parkingDistM: null,
+  parkingAligned: false,
+  parkingCompletedSweep: false,
+  navPrompt: null,
 };
 
 function isLikelyTouchDevice(): boolean {
@@ -148,7 +156,7 @@ export function App() {
   const [paintHex, setPaintHex] = useState(VEHICLE_SPECS.coupe.defaultColor);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
   const [transmission, setTransmission] = useState<TransmissionMode>('auto');
-  const [controlScheme, setControlScheme] = useState<ControlScheme>('buttons');
+  const [controlScheme, setControlScheme] = useState<ControlScheme>('wheel');
   const [showTouchControls, setShowTouchControls] = useState(() => isLikelyTouchDevice());
   const [tractionControl, setTractionControl] = useState(true);
   const [headlightsOn, setHeadlightsOn] = useState(false);
@@ -647,7 +655,7 @@ export function App() {
 
                   <div>
                     <div className="mb-1.5 font-medium text-slate-300">Mode / Mission</div>
-                    <div className="grid grid-cols-5 gap-1 rounded-lg bg-[#182230] p-1 text-[10px]">
+                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-[#182230] p-1 text-[10px]">
                       {MISSION_ORDER.map((id) => {
                         const def = MISSION_DEFS[id];
                         const active = selectedMission === id;
@@ -719,7 +727,7 @@ export function App() {
                 >
                   {activeMissionDef.shortLabel}
                 </button>
-                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.16</span>
+                <span className="ml-auto font-mono text-[10px] text-slate-500">v0.17</span>
               </div>
             </div>
           </div>
@@ -768,6 +776,7 @@ export function App() {
           onReset={() => engineRef.current?.resetCar()}
           onUpright={() => engineRef.current?.uprightCar()}
           onShift={(dir) => engineRef.current?.shiftGear(dir)}
+          onPrndChange={(mode) => engineRef.current?.setPrndMode(mode)}
           onTouchInput={handleTouchInput}
         />
       )}
